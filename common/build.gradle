@@ -19,7 +19,8 @@ dependencies {
 
 def bundledDriverLibDir = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib')
 def bundledLoaderDylib = new File(bundledDriverLibDir, 'libvulkan.1.dylib')
-def bundledKosmicDylib = new File(bundledDriverLibDir, 'libvulkan_kosmickrisp.dylib')
+def expKosmicDylib = rootProject.file('cache/kosmickrisp-exp/libvulkan_kosmickrisp.dylib')
+def bundledKosmicDylib = expKosmicDylib.exists() ? expKosmicDylib : new File(bundledDriverLibDir, 'libvulkan_kosmickrisp.dylib')
 
 tasks.named('processResources', ProcessResources) {
     from(rootProject.file('THIRD_PARTY_NOTICES.md')) {

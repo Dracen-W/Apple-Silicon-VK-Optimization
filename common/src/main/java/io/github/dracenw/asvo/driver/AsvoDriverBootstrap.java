@@ -28,7 +28,7 @@ import java.nio.file.StandardCopyOption;
  * properties before RenderPearl/LWJGL initializes Vulkan.
  */
 public final class AsvoDriverBootstrap {
-    private static final String DRIVER_VERSION_DIR = "kosmickrisp-1.4.363";
+    private static final String DRIVER_VERSION_DIR = "kosmickrisp-exp-5c23a0a";
     private static final String LOADER_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan.1.dylib";
     private static final String ICD_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan_kosmickrisp.dylib";
     private static volatile MethodHandle setenvHandle;
@@ -106,7 +106,7 @@ public final class AsvoDriverBootstrap {
                 return;
             }
             bindLoader(loaderOut.toString());
-            AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.363) from {} (zero launcher args required)",
+            AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.368 Mesa main + 5 MRs) from {} (zero launcher args required)",
                     driverDir);
         } catch (IOException e) {
             AsvoMod.LOGGER.warn("[ASVO] Failed to stage bundled KosmicKrisp in {}; falling back to default MoltenVK",

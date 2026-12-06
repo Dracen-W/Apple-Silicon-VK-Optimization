@@ -1,0 +1,447 @@
+From d3ad372b24f2a7a8eb0520682cfb2a9ef217556c Mon Sep 17 00:00:00 2001
+From: Nilton Perim Neto <niltonperimneto@gmail.com>
+Date: Sun, 6 Dec 2026 14:51:23 -0300
+Subject: [PATCH 1/3] kk/bridge: expose the triangle fill mode
+
+Add mtl_set_triangle_fill_mode() so the driver can rasterize triangles
+as wireframe through MTLRenderCommandEncoder's triangle fill mode, and
+check that the bridge enum matches MTLTriangleFillMode.
+
+Generated-by: LLM
+Signed-off-by: Nilton Perim Neto <niltonperimneto@gmail.com>
+Upstream-MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46989
+Upstream-ID: !46989 (opened, updated 2026-12-06)
+Upstream-Title: kk: draw line polygon mode with Metal wireframe
+Upstream-Author: Nilton Perim Neto (@niltonperimneto)
+Upstream-Branch: review/kk-polygon-line-wireframe-split
+License: MIT (Mesa 3D)
+---
+ src/kosmickrisp/bridge/mtl_encoder.h       |  3 +++
+ src/kosmickrisp/bridge/mtl_encoder.m       | 14 ++++++++++++++
+ src/kosmickrisp/bridge/mtl_types.h         |  5 +++++
+ src/kosmickrisp/bridge/stubs/mtl_encoder.c |  6 ++++++
+ 4 files changed, 28 insertions(+)
+
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
+index 9d215bc61433..28b7de86ff53 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.h
++++ b/src/kosmickrisp/bridge/mtl_encoder.h
+@@ -107,6 +107,9 @@ void mtl_set_front_face_winding(mtl_render_encoder *encoder,
+ 
+ void mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode);
+ 
++void mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
++                                enum mtl_triangle_fill_mode mode);
++
+ void mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                     enum mtl_visibility_result_mode mode,
+                                     size_t offset);
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
+index 82a51084da65..35e91d75373d 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.m
++++ b/src/kosmickrisp/bridge/mtl_encoder.m
+@@ -12,6 +12,10 @@
+ #include <Metal/MTL4RenderCommandEncoder.h>
+ #include <Metal/MTLRenderPass.h>
+ 
++static_assert(MTL_TRIANGLE_FILL_MODE_FILL == (int)MTLTriangleFillModeFill &&
++                 MTL_TRIANGLE_FILL_MODE_LINES == (int)MTLTriangleFillModeLines,
++              "mtl_triangle_fill_mode must match MTLTriangleFillMode");
++
+ /* Common encoder utils */
+ void
+ mtl_end_encoding(void *encoder)
+@@ -383,6 +387,16 @@ mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode)
+    }
+ }
+ 
++void
++mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
++                           enum mtl_triangle_fill_mode mode)
++{
++   @autoreleasepool {
++      id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
++      [enc setTriangleFillMode:(MTLTriangleFillMode)mode];
++   }
++}
++
+ void
+ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                enum mtl_visibility_result_mode mode,
+diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
+index 5501e3d1fb3e..d9a23fd5b564 100644
+--- a/src/kosmickrisp/bridge/mtl_types.h
++++ b/src/kosmickrisp/bridge/mtl_types.h
+@@ -241,6 +241,11 @@ enum mtl_visibility_options {
+    MTL_VISIBILITY_OPTION_RESOURCE_ALIAS = 1 << 1,
+ };
+ 
++enum mtl_triangle_fill_mode {
++   MTL_TRIANGLE_FILL_MODE_FILL = 0,
++   MTL_TRIANGLE_FILL_MODE_LINES = 1,
++};
++
+ enum mtl_visibility_result_mode {
+    MTL_VISIBILITY_RESULT_MODE_DISABLED = 0,
+    MTL_VISIBILITY_RESULT_MODE_BOOLEAN = 1,
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_encoder.c b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+index 474f28ae1137..3393df3d94c6 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_encoder.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+@@ -194,6 +194,12 @@ mtl_set_cull_mode(mtl_render_encoder *encoder, enum mtl_cull_mode mode)
+ {
+ }
+ 
++void
++mtl_set_triangle_fill_mode(mtl_render_encoder *encoder,
++                           enum mtl_triangle_fill_mode mode)
++{
++}
++
+ void
+ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+                                enum mtl_visibility_result_mode mode,
+-- 
+GitLab
+
+
+From 4e4450cc9931a2f4f3632f41ac78761d446c75b9 Mon Sep 17 00:00:00 2001
+From: Nilton Perim Neto <niltonperimneto@gmail.com>
+Date: Sun, 6 Dec 2026 14:51:23 -0300
+Subject: [PATCH 2/3] kk: classify the rasterized primitive once per draw
+
+Several pieces of state depend on what the Metal rasterizer actually
+receives: front-and-back culling only applies to triangles, and
+multisampled Bresenham lines need centered sample positions. Each
+recomputed it from the input topology or the geometry shader.
+
+Classify the rasterized primitives as points, lines or triangles in one
+place, only when the topology or the geometry and tessellation shaders
+change, and flag dependent state with KK_DIRTY_RAST_CLASS.
+
+The classification includes the tessellator output, so triangles from
+tessellation are now culled by VK_CULL_MODE_FRONT_AND_BACK, and lines
+from a geometry shader or isoline tessellation now get Bresenham sample
+positions.
+
+Generated-by: LLM
+Signed-off-by: Nilton Perim Neto <niltonperimneto@gmail.com>
+Upstream-MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46989
+Upstream-ID: !46989 (opened, updated 2026-12-06)
+Upstream-Title: kk: draw line polygon mode with Metal wireframe
+Upstream-Author: Nilton Perim Neto (@niltonperimneto)
+Upstream-Branch: review/kk-polygon-line-wireframe-split
+License: MIT (Mesa 3D)
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h | 11 +++++
+ src/kosmickrisp/vulkan/kk_cmd_draw.c   | 60 +++++++++++++++++++++++---
+ 2 files changed, 64 insertions(+), 7 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 514ed85cb29a..3dbca8b2db06 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -141,6 +141,16 @@ struct kk_rendering_state {
+ enum kk_dirty {
+    KK_DIRTY_VB = BITFIELD_BIT(0),
+    KK_DIRTY_OCCLUSION = BITFIELD_BIT(1),
++   KK_DIRTY_RAST_CLASS = BITFIELD_BIT(2),
++};
++
++/* The primitives the Metal rasterizer receives, after geometry and
++ * tessellation shaders.
++ */
++enum kk_rast_class {
++   KK_RAST_POINTS,
++   KK_RAST_LINES,
++   KK_RAST_TRIANGLES,
+ };
+ 
+ struct kk_graphics_state {
+@@ -152,6 +162,7 @@ struct kk_graphics_state {
+    mtl_render_pass_descriptor *render_pass_descriptor;
+    bool is_depth_stencil_dynamic;
+    bool is_cull_front_and_back;
++   enum kk_rast_class rast_class;
+    bool need_to_start_render_pass;
+ 
+    enum kk_dirty dirty;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 011ce25c471a..5220deaeec21 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -877,7 +877,9 @@ kk_calculate_vbo_clamp(uint64_t vbuf, uint64_t sink, enum pipe_format format,
+    }
+ }
+ 
+-/* The GS output primitive if one is bound, otherwise the input topology */
++/* The GS output primitive if one is bound, otherwise the tessellator output
++ * when tessellating, otherwise the input topology.
++ */
+ static enum mesa_prim
+ kk_rast_prim(struct kk_cmd_buffer *cmd)
+ {
+@@ -885,10 +887,35 @@ kk_rast_prim(struct kk_cmd_buffer *cmd)
+    if (gs)
+       return gs->info.gs.mode;
+ 
++   struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
++   struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
++   if (tes) {
++      struct kk_tess_info info = tes->info.tess.info;
++      if (tcs)
++         info = kk_tess_info_merge(info, tcs->info.tess.info);
++      if (info.points)
++         return MESA_PRIM_POINTS;
++      return info.mode == TESS_PRIMITIVE_ISOLINES ? MESA_PRIM_LINES
++                                                  : MESA_PRIM_TRIANGLES;
++   }
++
+    return vk_topology_to_mesa(
+       cmd->vk.dynamic_graphics_state.ia.primitive_topology);
+ }
+ 
++static enum kk_rast_class
++kk_rast_class(struct kk_cmd_buffer *cmd)
++{
++   switch (u_reduced_prim(kk_rast_prim(cmd))) {
++   case MESA_PRIM_POINTS:
++      return KK_RAST_POINTS;
++   case MESA_PRIM_LINES:
++      return KK_RAST_LINES;
++   default:
++      return KK_RAST_TRIANGLES;
++   }
++}
++
+ static void
+ set_empty_scissor(mtl_render_encoder *enc)
+ {
+@@ -900,6 +927,26 @@ set_empty_scissor(mtl_render_encoder *enc)
+ #define IS_SHADER_DIRTY(bit)                                                   \
+    (cmd->state.dirty_shaders & BITFIELD_BIT(MESA_SHADER_##bit))
+ 
++/* Reclassify the rasterized primitives when their inputs change and flag
++ * the state derived from them with KK_DIRTY_RAST_CLASS.
++ */
++static void
++kk_flush_rast_class(struct kk_cmd_buffer *cmd)
++{
++   struct kk_graphics_state *gfx = &cmd->state.gfx;
++   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++
++   if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_SHADER_DIRTY(TESS_CTRL) &&
++       !IS_SHADER_DIRTY(TESS_EVAL) && !IS_SHADER_DIRTY(GEOMETRY))
++      return;
++
++   enum kk_rast_class rast_class = kk_rast_class(cmd);
++   if (rast_class != gfx->rast_class) {
++      gfx->rast_class = rast_class;
++      gfx->dirty |= KK_DIRTY_RAST_CLASS;
++   }
++}
++
+ static bool
+ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+ {
+@@ -934,11 +981,10 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+    }
+ 
+    /* Determine if we have switched to or from multisampled bresenham lines */
+-   if (IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) || IS_DIRTY(RS_LINE_MODE)) {
++   if ((gfx->dirty & KK_DIRTY_RAST_CLASS) || IS_DIRTY(RS_LINE_MODE)) {
+       bool was_ms_bresenham_lines = render->ms_bresenham_lines;
+       render->ms_bresenham_lines =
+-         u_reduced_prim(vk_topology_to_mesa(dyn->ia.primitive_topology)) ==
+-            MESA_PRIM_LINES &&
++         gfx->rast_class == KK_RAST_LINES &&
+          dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM &&
+          render->samples > 1;
+ 
+@@ -1425,12 +1471,11 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+       }
+    }
+ 
+-   if (IS_DIRTY(RS_CULL_MODE) || IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
+-       IS_SHADER_DIRTY(GEOMETRY)) {
++   if (IS_DIRTY(RS_CULL_MODE) || (gfx->dirty & KK_DIRTY_RAST_CLASS)) {
+       /* Only disable rendering if primitive type is culled. */
+       gfx->is_cull_front_and_back =
+          dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK &&
+-         u_reduced_prim(kk_rast_prim(cmd)) == MESA_PRIM_TRIANGLES;
++         gfx->rast_class == KK_RAST_TRIANGLES;
+       if (gfx->is_cull_front_and_back) {
+          set_empty_scissor(enc);
+       } else {
+@@ -1588,6 +1633,7 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
+    struct kk_graphics_state *gfx = &cmd->state.gfx;
+    struct kk_descriptor_state *desc = &gfx->descriptors;
+ 
++   kk_flush_rast_class(cmd);
+    kk_flush_render_pass(cmd);
+    kk_flush_pipeline(cmd);
+ 
+-- 
+GitLab
+
+
+From f21cdfb2b050ec75d652754dc5d1f99305f314db Mon Sep 17 00:00:00 2001
+From: Nilton Perim Neto <niltonperimneto@gmail.com>
+Date: Sun, 6 Dec 2026 14:51:24 -0300
+Subject: [PATCH 3/3] kk: draw VK_POLYGON_MODE_LINE with Metal wireframe
+
+Metal's wireframe triangle fill mode draws exactly the edges Vulkan's
+line polygon mode needs. Probes on Apple GPUs show that it keeps culling,
+front facing and the flat-shading vertex of the triangle, applies the
+constant and slope depth bias of the triangle, and covers the same pixels
+as native line primitives, which follow Bresenham (diamond-exit) rules to
+within a pixel. Edges created by near-plane clipping are not drawn.
+
+Classify wireframe triangles separately, set the fill mode only when the
+class changes and the current encoder has a different mode, cull them
+with VK_CULL_MODE_FRONT_AND_BACK, and give them centered sample positions
+when they use multisampled Bresenham lines.
+
+Point mode has no Metal equivalent yet and is drawn as wireframe.
+fillModeNonSolid stays unadvertised.
+
+Generated-by: LLM
+Signed-off-by: Nilton Perim Neto <niltonperimneto@gmail.com>
+Upstream-MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46989
+Upstream-ID: !46989 (opened, updated 2026-12-06)
+Upstream-Title: kk: draw line polygon mode with Metal wireframe
+Upstream-Author: Nilton Perim Neto (@niltonperimneto)
+Upstream-Branch: review/kk-polygon-line-wireframe-split
+License: MIT (Mesa 3D)
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c |  2 ++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h | 18 ++++++++++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c   | 28 +++++++++++++++++++++-----
+ 3 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index ed10963ff5c8..126c7af62f9b 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -343,6 +343,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+    state->render.write_available = false;
+    state->render.ds_write_available = false;
+    state->render.storage_write_available = false;
++   /* Metal's default */
++   state->fill_mode = MTL_TRIANGLE_FILL_MODE_FILL;
+ 
+    uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
+    uint32_t count = 0u;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 3dbca8b2db06..abd998f61c5e 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -145,14 +145,28 @@ enum kk_dirty {
+ };
+ 
+ /* The primitives the Metal rasterizer receives, after geometry and
+- * tessellation shaders.
++ * tessellation shaders and the polygon mode.
+  */
+ enum kk_rast_class {
+    KK_RAST_POINTS,
+    KK_RAST_LINES,
+    KK_RAST_TRIANGLES,
++   /* Triangles drawn as their edges with Metal's wireframe fill mode */
++   KK_RAST_WIREFRAME,
+ };
+ 
++static inline bool
++kk_rast_class_is_polygon(enum kk_rast_class rast_class)
++{
++   return rast_class == KK_RAST_TRIANGLES || rast_class == KK_RAST_WIREFRAME;
++}
++
++static inline bool
++kk_rast_class_is_line(enum kk_rast_class rast_class)
++{
++   return rast_class == KK_RAST_LINES || rast_class == KK_RAST_WIREFRAME;
++}
++
+ struct kk_graphics_state {
+    struct kk_rendering_state render;
+    struct kk_descriptor_state descriptors;
+@@ -163,6 +177,8 @@ struct kk_graphics_state {
+    bool is_depth_stencil_dynamic;
+    bool is_cull_front_and_back;
+    enum kk_rast_class rast_class;
++   /* Triangle fill mode of the current render encoder */
++   enum mtl_triangle_fill_mode fill_mode;
+    bool need_to_start_render_pass;
+ 
+    enum kk_dirty dirty;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 5220deaeec21..e19c03c03880 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -912,7 +912,11 @@ kk_rast_class(struct kk_cmd_buffer *cmd)
+    case MESA_PRIM_LINES:
+       return KK_RAST_LINES;
+    default:
+-      return KK_RAST_TRIANGLES;
++      /* Metal has no polygon point mode, so it is drawn as wireframe. */
++      return cmd->vk.dynamic_graphics_state.rs.polygon_mode ==
++                   VK_POLYGON_MODE_FILL
++                ? KK_RAST_TRIANGLES
++                : KK_RAST_WIREFRAME;
+    }
+ }
+ 
+@@ -936,8 +940,9 @@ kk_flush_rast_class(struct kk_cmd_buffer *cmd)
+    struct kk_graphics_state *gfx = &cmd->state.gfx;
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+ 
+-   if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_SHADER_DIRTY(TESS_CTRL) &&
+-       !IS_SHADER_DIRTY(TESS_EVAL) && !IS_SHADER_DIRTY(GEOMETRY))
++   if (!IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) && !IS_DIRTY(RS_POLYGON_MODE) &&
++       !IS_SHADER_DIRTY(TESS_CTRL) && !IS_SHADER_DIRTY(TESS_EVAL) &&
++       !IS_SHADER_DIRTY(GEOMETRY))
+       return;
+ 
+    enum kk_rast_class rast_class = kk_rast_class(cmd);
+@@ -984,7 +989,7 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+    if ((gfx->dirty & KK_DIRTY_RAST_CLASS) || IS_DIRTY(RS_LINE_MODE)) {
+       bool was_ms_bresenham_lines = render->ms_bresenham_lines;
+       render->ms_bresenham_lines =
+-         gfx->rast_class == KK_RAST_LINES &&
++         kk_rast_class_is_line(gfx->rast_class) &&
+          dyn->rs.line.mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM &&
+          render->samples > 1;
+ 
+@@ -1475,7 +1480,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+       /* Only disable rendering if primitive type is culled. */
+       gfx->is_cull_front_and_back =
+          dyn->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK &&
+-         gfx->rast_class == KK_RAST_TRIANGLES;
++         kk_rast_class_is_polygon(gfx->rast_class);
+       if (gfx->is_cull_front_and_back) {
+          set_empty_scissor(enc);
+       } else {
+@@ -1486,6 +1491,19 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+       }
+    }
+ 
++   /* Metal's wireframe fill mode still culls, faces, flat shades and depth
++    * biases the whole triangle, as VK_POLYGON_MODE_LINE requires.
++    */
++   if (gfx->dirty & KK_DIRTY_RAST_CLASS) {
++      enum mtl_triangle_fill_mode fill_mode =
++         gfx->rast_class == KK_RAST_WIREFRAME ? MTL_TRIANGLE_FILL_MODE_LINES
++                                              : MTL_TRIANGLE_FILL_MODE_FILL;
++      if (fill_mode != gfx->fill_mode) {
++         mtl_set_triangle_fill_mode(enc, fill_mode);
++         gfx->fill_mode = fill_mode;
++      }
++   }
++
+    /* We enable raster discard by setting scissor to size (0, 0) */
+    if (!(dyn->rs.rasterizer_discard_enable || gfx->is_cull_front_and_back) &&
+        (IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
+-- 
+GitLab
+

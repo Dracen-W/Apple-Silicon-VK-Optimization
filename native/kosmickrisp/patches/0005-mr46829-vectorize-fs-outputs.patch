@@ -1,0 +1,48 @@
+From 9bb202b2ffdfb1c8c45d901e535044c82b101311 Mon Sep 17 00:00:00 2001
+From: Sakaax <lytekx@gmail.com>
+Date: Fri, 27 Nov 2026 11:51:58 +0100
+Subject: [PATCH] kk: vectorize fragment shader outputs before lowering blend
+
+Note: Commit 1/2 of !46829 (nir/opt_vectorize_io dual_source_blend_index)
+is already merged in upstream Mesa main (5c23a0a).
+
+Fragment shaders writing to individual output components or scalarized
+outputs emit multiple partial store_output intrinsics per location.
+nir_lower_blend expects a single full vec4 write per target and widens
+each partial store without adjusting the component offset, triggering a
+NIR validation abort in debug builds. Scalarize outputs, run CSE to
+deduplicate zero offset SSA values, and vectorize outputs in
+kk_lower_fs_blend() before calling nir_lower_blend. Tested on Apple M1
+Pro (macOS 27.3): fixes aborts in
+dEQP-VK.glsl.440.linkage.varying.component.* (68/68 pass) and
+dEQP-VK.pipeline.monolithic.blend.* (previously aborting in
+dual_source.output_scalarized; now 7,161 pass, 0 fail).
+
+Generated-by: LLM
+Upstream-MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46829
+Upstream-ID: !46829 (opened, updated 2026-11-27)
+Upstream-Title: kk: vectorize fragment shader outputs before lowering blend
+Upstream-Author: Sakaax (@Sakaax)
+Upstream-Branch: kk-fs-output-components
+License: MIT (Mesa 3D)
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 5d47d73d5b19..71cb3e2e1e99 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -485,6 +485,9 @@ kk_lower_fs_blend(nir_shader *nir,
+    }
+    /* Fold constant offset srcs for IO. */
+    NIR_PASS(_, nir, nir_opt_constant_folding);
++   NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_out, NULL, NULL);
++   NIR_PASS(_, nir, nir_opt_cse);
++   NIR_PASS(_, nir, nir_opt_vectorize_io, nir_var_shader_out, false);
+    NIR_PASS(_, nir, nir_lower_blend, &opts);
+ }
+ 
+-- 
+GitLab
+
