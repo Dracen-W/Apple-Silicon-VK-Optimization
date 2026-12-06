@@ -20,6 +20,9 @@ public final class AsvoConfig {
     public static volatile boolean umaZeroCopy = true;
     public static volatile boolean tbdrMemoryless = true;
     public static volatile boolean fp16Shaders = true;
+    public static volatile float renderScale = 0.75f;
+    public static volatile float casSharpness = 0.65f;
+    public static volatile String upscalerMode = "cas";
     public static volatile boolean allowNonAppleSilicon = false;
     public static volatile boolean useBundledKosmicKrisp = true;
     public static volatile String vulkanLoaderPath = "";
@@ -48,6 +51,9 @@ public final class AsvoConfig {
         umaZeroCopy = parseBool(props, "uma_zero_copy", true);
         tbdrMemoryless = parseBool(props, "tbdr_memoryless", true);
         fp16Shaders = parseBoolWithSysProp(props, "fp16_shaders", "asvo.fp16_shaders", true);
+        renderScale = parseFloat(props, "render_scale", "asvo.render_scale", 0.75f, 0.50f, 1.00f);
+        casSharpness = parseFloat(props, "cas_sharpness", "asvo.cas_sharpness", 0.65f, 0.0f, 1.0f);
+        upscalerMode = parseString(props, "upscaler", "asvo.upscaler", "cas");
         allowNonAppleSilicon = parseBool(props, "allow_non_apple_silicon", false);
         useBundledKosmicKrisp = parseBoolWithSysProp(props, "use_bundled_kosmickrisp", "asvo.use_bundled_kosmickrisp", true);
         vulkanLoaderPath = parseString(props, "vulkan_loader", "asvo.vulkan_loader", "");
@@ -75,6 +81,23 @@ public final class AsvoConfig {
         return parseBool(props, key, fallback);
     }
 
+    private static float parseFloat(Properties props, String key, String sysProp, float fallback, float min, float max) {
+        String raw = System.getProperty(sysProp);
+        if (raw == null || raw.isBlank()) {
+            raw = props.getProperty(key);
+        }
+        if (raw != null && !raw.isBlank()) {
+            try {
+                float v = Float.parseFloat(raw.trim());
+                if (Float.isFinite(v)) {
+                    return Math.max(min, Math.min(max, v));
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
+    }
+
     private static String parseString(Properties props, String key, String sysProp, String fallback) {
         String sys = System.getProperty(sysProp);
         if (sys != null && !sys.isBlank()) {
@@ -93,6 +116,9 @@ public final class AsvoConfig {
             defaults.setProperty("uma_zero_copy", Boolean.toString(umaZeroCopy));
             defaults.setProperty("tbdr_memoryless", Boolean.toString(tbdrMemoryless));
             defaults.setProperty("fp16_shaders", Boolean.toString(fp16Shaders));
+            defaults.setProperty("render_scale", Float.toString(renderScale));
+            defaults.setProperty("cas_sharpness", Float.toString(casSharpness));
+            defaults.setProperty("upscaler", upscalerMode);
             defaults.setProperty("allow_non_apple_silicon", Boolean.toString(allowNonAppleSilicon));
             defaults.setProperty("use_bundled_kosmickrisp", Boolean.toString(useBundledKosmicKrisp));
             defaults.setProperty("vulkan_loader", vulkanLoaderPath);

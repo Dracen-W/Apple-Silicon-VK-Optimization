@@ -5,6 +5,8 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "io.github.dracenw.asvo.mixin.AsvoMixinPlugin",
   "client": [
+    "GameRendererUpscaleMixin",
+    "IrisRenderTargetsMixin",
     "IrisVulkanGraphicsPipelineMixin",
     "NativeLibrariesBootstrapMixin",
     "VulkanCommandEncoderMixin",

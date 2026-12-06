@@ -74,10 +74,13 @@
    - **验收**：Xcode GPU Frame Capture 下可见中间附件 Tile Load/Store DRAM 带宽下降。
 
 ### Phase 2：进阶优化（依据 Phase 1 实测数据按需立项，必要时引入 `native/` 模块）
-1. **SPIR-V 自动 FP16 降精度（`SPIRV-Tools` / `RelaxedPrecision`）**：在 `vkCreateShaderModule` 统一入口针对颜色/法线/光照等非世界坐标运算降为 `half`（`r0l`/`r0h`），减半 G13–G16 寄存器压力、提升 SIMD 并发度。
+1. **SPIR-V 自动 FP16 降精度（已实现：`OpCapability Float16` / `half` + `RelaxedPrecision` 降级）**：在 `vkCreateShaderModule` 统一入口（覆盖 RenderPearl 与 Iris）针对安全算术及胶水指令链降为原生 `half`，同时经由精确污点传播保护坐标、矩阵、`BuiltIn`、导数、分母与 `NoContraction`。
 2. **GPU→CPU 遮挡位图零拷贝回读**：借助 UMA 零拷贝读回上一帧粗粒度遮挡结果，辅助 CPU 跳过被完全遮挡区块的实体与方块实体提交。
-3. **MetalFX Spatial（JNI / FFM 桥接 `MetalFX.framework`）**：以 70%–80% 内部分辨率渲染并用 Apple 硬件级缩放输出原生 Retina 清晰度，倍增能效比。
-4. **长期演进选项**：评估将热点渲染路径下沉至原生 Metal 4（`MTLResidencySet` / `MTL4ArgumentTable` / MetalFX ML 补帧）的必要性。
+3. **3D 场景内部分辨率缩放 + 内联 Vulkan CAS 空间超分（Phase 2.3 已实现）**：
+   - 经 `vulkaninfo` 实机探测，当前捆绑版 KosmicKrisp `1.4.363` 已暴露 `VK_EXT_external_memory_metal`、`VK_KHR_external_semaphore` 等扩展，但暂未暴露 `VK_EXT_metal_objects`（无法直接以零拷贝 `MTLSharedEvent` 与外挂 `MetalFX` 队列低延迟同步）；为避免引入每帧 Vulkan ↔ Metal 队列排空等待，Phase 2.3 采用**零同步、纯 Vulkan 内联 5-tap AMD FidelityFX CAS 对比度自适应锐化上采样**（默认 `render_scale=0.75`，减少 ~44% 3D/光影像素带宽，HUD/文字维持 100% 原生 Retina 清晰度）。
+4. **Phase 3 · 原生 Sodium 视频设置界面深度整合**：
+   - 面向 **Sodium `0.9.4-beta2`** 视频设置页面以可选集成方式挂载 ASVO 设置页（与 Iris `1.12.1-snapshot+mc26.3-build.6048` 类似，采用本地/可选编译期对接方案，因该 Iris Vulkan 快照尚仅发布于 GitHub 构建页而非 Modrinth，保持运行时零强依赖），提供图形化开关、3D 缩放滑块（`50%–100%`）、CAS 锐度调节与 Metal HUD 开关。
+5. **长期演进选项**：评估后续驱动暴露完整 `VK_EXT_metal_objects` 后的零等待 `MetalFX Spatial` 原生加速或热点路径下沉至 Metal 4 的必要性。
 
 ---
 
