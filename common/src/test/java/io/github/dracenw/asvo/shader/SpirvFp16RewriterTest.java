@@ -24,6 +24,7 @@ public final class SpirvFp16RewriterTest {
         testVertexAndComputeUntouched();
         testPhiAndLocalVarBackwardTaint();
         testZeroAnnotationPreamble();
+        testCoalescedSwizzleExtractConstructAndBlockCache();
         testMalformedInputsFailClosed();
         System.out.println("ALL SPIR-V FP16 TORTURE TESTS PASSED WITH spirv-val & spirv-cross VERIFICATION!");
     }
@@ -341,6 +342,109 @@ public final class SpirvFp16RewriterTest {
         assertTrue(rewritten != raw, "Zero-annotation fragment should still optimize in RelaxedPrecision mode");
         String dis = validateAndDisassemble(rewritten, false);
         assertTrue(dis.contains("RelaxedPrecision"), "Expected RelaxedPrecision in validated SPIR-V");
+    }
+
+    private static void testCoalescedSwizzleExtractConstructAndBlockCache() throws Exception {
+        String asm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %in_color %out_color %tex
+                OpExecutionMode %main OriginUpperLeft
+                OpName %sum_ab "sum_ab"
+                OpName %swiz_rgb "swiz_rgb"
+                OpName %ext_r "ext_r"
+                OpName %built_v4 "built_v4"
+                OpName %iso_add "iso_add"
+                OpDecorate %in_color Location 0
+                OpDecorate %out_color Location 0
+                OpDecorate %tex DescriptorSet 0
+                OpDecorate %tex Binding 0
+                %void = OpTypeVoid
+                %bool = OpTypeBool
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v3f = OpTypeVector %f32 3
+                %v4f = OpTypeVector %f32 4
+                %p_in_v4 = OpTypePointer Input %v4f
+                %p_out_v4 = OpTypePointer Output %v4f
+                %img = OpTypeImage %f32 2D 0 0 0 1 Unknown
+                %s_img = OpTypeSampledImage %img
+                %p_simg = OpTypePointer UniformConstant %s_img
+                %in_color = OpVariable %p_in_v4 Input
+                %out_color = OpVariable %p_out_v4 Output
+                %tex = OpVariable %p_simg UniformConstant
+                %undef_v4 = OpUndef %v4f
+                %c_true = OpConstantTrue %bool
+                %c_half = OpConstant %f32 0.5
+                %c_one = OpConstant %f32 1.0
+                %c_v2_uv = OpConstantComposite %v4f %c_half %c_half %c_half %c_half
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %col = OpLoad %v4f %in_color
+                %sum_ab = OpFAdd %v4f %col %c_v2_uv
+                %sum_twice = OpFMul %v4f %sum_ab %col
+                %swiz_rgb = OpVectorShuffle %v3f %sum_twice %undef_v4 0 1 2
+                %ext_r = OpCompositeExtract %f32 %swiz_rgb 0
+                %scaled_rgb = OpVectorTimesScalar %v3f %swiz_rgb %ext_r
+                %built_v4 = OpCompositeConstruct %v4f %scaled_rgb %c_one
+                %iso_add = OpFAdd %f32 %ext_r %c_one
+                OpSelectionMerge %merge None
+                OpBranchConditional %c_true %b1 %b2
+                %b1 = OpLabel
+                %br1 = OpFMul %v4f %col %c_v2_uv
+                OpBranch %merge
+                %b2 = OpLabel
+                %br2 = OpFAdd %v4f %col %c_v2_uv
+                OpBranch %merge
+                %merge = OpLabel
+                %phi_res = OpPhi %v4f %br1 %b1 %br2 %b2
+                %fin = OpFAdd %v4f %built_v4 %phi_res
+                OpStore %out_color %fin
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        byte[] fp16 = SpirvFp16Rewriter.rewrite(raw, true);
+        assertTrue(fp16 != raw, "Expected coalesced Float16 rewrite");
+        String out = validateAndDisassemble(fp16, true);
+        assertTrue(out.contains("OpVectorShuffle %v3half"), "Expected promoted half3 OpVectorShuffle:\n" + out);
+        assertTrue(out.contains("OpCompositeExtract %half"), "Expected promoted half OpCompositeExtract:\n" + out);
+        assertTrue(out.contains("OpCompositeConstruct %v4half"), "Expected promoted half4 OpCompositeConstruct:\n" + out);
+        assertTrue(out.contains("half3"), "Expected native half3 in MSL:\n" + out);
+        assertTrue(out.contains("half4"), "Expected native half4 in MSL:\n" + out);
+
+        // Ensure isolated 2-runtime-input op feeding a precision sink is pruned (stays FP32)
+        String isoAsm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %a %b %gl_FragDepth
+                OpExecutionMode %main OriginUpperLeft
+                OpExecutionMode %main DepthReplacing
+                OpName %iso "iso"
+                OpDecorate %a Location 0
+                OpDecorate %b Location 1
+                OpDecorate %gl_FragDepth BuiltIn FragDepth
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %p_in = OpTypePointer Input %f32
+                %p_out = OpTypePointer Output %f32
+                %a = OpVariable %p_in Input
+                %b = OpVariable %p_in Input
+                %gl_FragDepth = OpVariable %p_out Output
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %va = OpLoad %f32 %a
+                %vb = OpLoad %f32 %b
+                %iso = OpFAdd %f32 %va %vb
+                %div = OpFDiv %f32 %iso %vb
+                OpStore %gl_FragDepth %div
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] isoRaw = assemble(isoAsm);
+        byte[] isoOut = SpirvFp16Rewriter.rewrite(isoRaw, true);
+        assertTrue(isoOut == isoRaw, "Isolated 2-runtime-input op feeding F32 sink should be pruned (no-op rewrite)");
     }
 
     private static void testMalformedInputsFailClosed() {
