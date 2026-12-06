@@ -1,0 +1,36 @@
+plugins {
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+}
+
+// Strict architectural rule: `common/` MUST NOT import any `net.neoforged.*` or `net.fabricmc.*` classes.
+neoForge {
+    version = project.neoforge_version
+}
+
+dependencies {
+    compileOnly 'org.spongepowered:mixin:0.8.7'
+    compileOnly 'org.ow2.asm:asm-tree:9.7.1'
+}
+
+def bundledDriverLibDir = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib')
+def bundledLoaderDylib = new File(bundledDriverLibDir, 'libvulkan.1.dylib')
+def bundledKosmicDylib = new File(bundledDriverLibDir, 'libvulkan_kosmickrisp.dylib')
+
+tasks.named('processResources', ProcessResources) {
+    from(rootProject.file('THIRD_PARTY_NOTICES.md')) {
+        into 'META-INF'
+    }
+    if (bundledLoaderDylib.exists() && bundledKosmicDylib.exists()) {
+        from(bundledLoaderDylib) {
+            into 'META-INF/asvo-driver/macos-arm64'
+        }
+        from(bundledKosmicDylib) {
+            into 'META-INF/asvo-driver/macos-arm64'
+        }
+    }
+}

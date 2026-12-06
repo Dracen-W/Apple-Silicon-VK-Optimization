@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${mod_version}",
+  "name": "${mod_name}",
+  "description": "Apple Silicon Vulkan optimization mod for Minecraft 26.3 (VkPipelineCache, UMA zero-copy, TBDR memoryless).",
+  "authors": [
+    "Dracen-W"
+  ],
+  "contact": {
+    "homepage": "https://github.com/Dracen-W/Apple-Silicon-VK-Optimization",
+    "sources": "https://github.com/Dracen-W/Apple-Silicon-VK-Optimization",
+    "issues": "https://github.com/Dracen-W/Apple-Silicon-VK-Optimization/issues"
+  },
+  "license": "${mod_license}",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "io.github.dracenw.asvo.fabric.AsvoFabricClient"
+    ]
+  },
+  "mixins": [
+    "asvo.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.0",
+    "minecraft": "~${mc_version}",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "sodium": "*",
+    "iris": "*"
+  }
+}

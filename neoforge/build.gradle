@@ -1,0 +1,32 @@
+plugins {
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+dependencies {
+    implementation project(':common')
+}
+
+neoForge {
+    version = project.neoforge_version
+
+    runs {
+        client {
+            client()
+            jvmArgument '--enable-native-access=ALL-UNNAMED'
+        }
+    }
+
+    mods {
+        asvo {
+            sourceSet sourceSets.main
+            sourceSet project(':common').sourceSets.main
+        }
+    }
+}
+
+tasks.named('jar', Jar) {
+    dependsOn project(':common').tasks.named('classes')
+    from(project(':common').sourceSets.main.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    archiveBaseName.set("asvo-neoforge-${project.mc_version}")
+}

@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="${mod_license}"
+issueTrackerURL="https://github.com/Dracen-W/Apple-Silicon-VK-Optimization/issues"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+displayURL="https://github.com/Dracen-W/Apple-Silicon-VK-Optimization"
+authors="Dracen-W"
+description='''
+Apple Silicon Vulkan optimization mod for Minecraft 26.3 (VkPipelineCache, UMA zero-copy, TBDR memoryless).
+'''
+
+[[mixins]]
+config="asvo.mixins.json"
+
+[[dependencies.${mod_id}]]
+modId="sodium"
+type="optional"
+ordering="AFTER"
+side="CLIENT"

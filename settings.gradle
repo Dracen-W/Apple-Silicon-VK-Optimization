@@ -1,0 +1,27 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven { url = 'https://maven.neoforged.net/releases' }
+        maven { url = 'https://maven.fabricmc.net/' }
+    }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
+rootProject.name = 'asvo'
+
+include 'common'
+
+def loaders = (settings.ext.has('enabled_loaders') ? settings.ext.enabled_loaders : providers.gradleProperty('enabled_loaders').getOrElse('neoforge'))
+        .split(',')
+        .collect { it.trim() }
+        .findAll { !it.isEmpty() }
+
+if (loaders.contains('neoforge')) {
+    include 'neoforge'
+}
+if (loaders.contains('fabric')) {
+    include 'fabric'
+}

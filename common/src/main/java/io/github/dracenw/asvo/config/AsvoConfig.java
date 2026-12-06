@@ -1,0 +1,105 @@
+package io.github.dracenw.asvo.config;
+
+import io.github.dracenw.asvo.AsvoMod;
+import io.github.dracenw.asvo.AsvoPlatform;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+
+/**
+ * Flat volatile configuration for ASVO modules (zero map lookups on render hot paths).
+ */
+public final class AsvoConfig {
+    public static volatile boolean enabled = true;
+    public static volatile boolean pipelineCache = true;
+    public static volatile boolean umaZeroCopy = true;
+    public static volatile boolean tbdrMemoryless = true;
+    public static volatile boolean allowNonAppleSilicon = false;
+    public static volatile boolean useBundledKosmicKrisp = true;
+    public static volatile String vulkanLoaderPath = "";
+    public static volatile String vkDriverFilesPath = "";
+    public static volatile boolean metalHud = false;
+
+    private AsvoConfig() {}
+
+    public static boolean isActive() {
+        return enabled && (AsvoPlatform.isAppleSilicon() || allowNonAppleSilicon);
+    }
+
+    public static void load() {
+        Path configPath = AsvoPlatform.gameDir().resolve("config").resolve("asvo.properties");
+        Properties props = new Properties();
+        if (Files.isRegularFile(configPath)) {
+            try (Reader reader = Files.newBufferedReader(configPath, StandardCharsets.UTF_8)) {
+                props.load(reader);
+            } catch (IOException e) {
+                AsvoMod.LOGGER.warn("[ASVO] Failed to read {}, using defaults", configPath, e);
+            }
+        }
+
+        enabled = parseBool(props, "enabled", true);
+        pipelineCache = parseBool(props, "pipeline_cache", true);
+        umaZeroCopy = parseBool(props, "uma_zero_copy", true);
+        tbdrMemoryless = parseBool(props, "tbdr_memoryless", true);
+        allowNonAppleSilicon = parseBool(props, "allow_non_apple_silicon", false);
+        useBundledKosmicKrisp = parseBoolWithSysProp(props, "use_bundled_kosmickrisp", "asvo.use_bundled_kosmickrisp", true);
+        vulkanLoaderPath = parseString(props, "vulkan_loader", "asvo.vulkan_loader", "");
+        vkDriverFilesPath = parseString(props, "vk_driver_files", "asvo.vk_driver_files", "");
+        metalHud = parseBoolWithSysProp(props, "metal_hud", "asvo.metal_hud", false);
+
+        if (!Files.exists(configPath)) {
+            writeDefaultFile(configPath);
+        }
+    }
+
+    private static boolean parseBool(Properties props, String key, boolean fallback) {
+        String raw = props.getProperty(key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        return Boolean.parseBoolean(raw.trim());
+    }
+
+    private static boolean parseBoolWithSysProp(Properties props, String key, String sysProp, boolean fallback) {
+        String sys = System.getProperty(sysProp);
+        if (sys != null && !sys.isBlank()) {
+            return Boolean.parseBoolean(sys.trim());
+        }
+        return parseBool(props, key, fallback);
+    }
+
+    private static String parseString(Properties props, String key, String sysProp, String fallback) {
+        String sys = System.getProperty(sysProp);
+        if (sys != null && !sys.isBlank()) {
+            return sys.trim();
+        }
+        String raw = props.getProperty(key);
+        return (raw != null && !raw.isBlank()) ? raw.trim() : fallback;
+    }
+
+    private static void writeDefaultFile(Path configPath) {
+        try {
+            Files.createDirectories(configPath.getParent());
+            Properties defaults = new Properties();
+            defaults.setProperty("enabled", Boolean.toString(enabled));
+            defaults.setProperty("pipeline_cache", Boolean.toString(pipelineCache));
+            defaults.setProperty("uma_zero_copy", Boolean.toString(umaZeroCopy));
+            defaults.setProperty("tbdr_memoryless", Boolean.toString(tbdrMemoryless));
+            defaults.setProperty("allow_non_apple_silicon", Boolean.toString(allowNonAppleSilicon));
+            defaults.setProperty("use_bundled_kosmickrisp", Boolean.toString(useBundledKosmicKrisp));
+            defaults.setProperty("vulkan_loader", vulkanLoaderPath);
+            defaults.setProperty("vk_driver_files", vkDriverFilesPath);
+            defaults.setProperty("metal_hud", Boolean.toString(metalHud));
+            try (Writer writer = Files.newBufferedWriter(configPath, StandardCharsets.UTF_8)) {
+                defaults.store(writer, "Apple Silicon VK Optimization (ASVO) configuration");
+            }
+        } catch (IOException e) {
+            AsvoMod.LOGGER.warn("[ASVO] Failed to write default config {}", configPath, e);
+        }
+    }
+}
