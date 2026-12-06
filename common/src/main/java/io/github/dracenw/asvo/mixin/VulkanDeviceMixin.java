@@ -5,6 +5,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import io.github.dracenw.asvo.cache.AsvoPipelineCacheRegistry;
 import io.github.dracenw.asvo.config.AsvoConfig;
+import io.github.dracenw.asvo.tbdr.AsvoTbdrStats;
 import io.github.dracenw.asvo.uma.AsvoUmaBufferAccess;
 import io.github.dracenw.asvo.uma.AsvoUmaContext;
 import io.github.dracenw.asvo.uma.AsvoUmaStats;
@@ -69,6 +70,7 @@ public abstract class VulkanDeviceMixin {
     @Inject(method = "close", at = @At("HEAD"))
     private void asvo$onDeviceClosing(CallbackInfo ci) {
         AsvoUmaStats.logSummaryAndReset();
+        AsvoTbdrStats.logSummaryAndReset();
         AsvoPipelineCacheRegistry.onDeviceClosing(this.vkDevice);
     }
 }

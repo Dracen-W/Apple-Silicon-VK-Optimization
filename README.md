@@ -2,14 +2,14 @@
 
 Apple Silicon (M1–M4) Vulkan performance & power-efficiency optimization mod for **Minecraft 26.3** (`RenderPearl` Vulkan backend, Fabric & NeoForge, compatible with Sodium & Iris).
 
-## Implemented in `0.1.0-alpha.1`
+## Implemented in `0.1.0-alpha.2`
 
 - **Zero-Config Bundled KosmicKrisp (Vulkan 1.4.363 on Metal 4)**  
-  On **Apple Silicon + macOS 26+**, ASVO automatically extracts the bundled `libvulkan.1.dylib` and Mesa `libvulkan_kosmickrisp.dylib` into `<gameDir>/cache/asvo/driver/kosmickrisp-1.4.363/` and injects `VK_DRIVER_FILES` + `org.lwjgl.vulkan.libname` via Java 25 FFM `setenv` before LWJGL loads Vulkan—unlocking `VK_EXT_multi_draw` without launcher arguments. On macOS `< 26` or non-Apple-Silicon hardware, ASVO cleanly falls back to the system/default MoltenVK driver.
+  On **Apple Silicon + macOS 26+**, ASVO automatically extracts the bundled `libvulkan.1.dylib` and Mesa `libvulkan_kosmickrisp.dylib` into `<gameDir>/cache/asvo/driver/kosmickrisp-1.4.363/`, injects `VK_DRIVER_FILES` via Java 25 FFM `setenv`, and automatically rebinds LWJGL `VK` (`VK.destroy()` + `VK.create(loader)`) if an early graphics probe (e.g., Sodium) already loaded MoltenVK—unlocking `VK_EXT_multi_draw` with zero launcher arguments. On macOS `< 26` or non-Apple-Silicon hardware, ASVO cleanly falls back to the system/default MoltenVK driver.
 - **Apple Silicon UMA Zero-Copy Buffer Initialization**  
   Bypasses `uploadStaging -> vkCmdCopyBuffer` in `VulkanDevice.createBuffer(..., ByteBuffer)` by allocating `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` (`MTLStorageModeShared`) memory directly and flushing initial data straight into VMA-mapped unified memory.
-- **Narrow `TRANSFER` Barrier in `writeToBuffer`**  
-  Replaces RenderPearl's global `VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT -> ALL_COMMANDS_BIT` stall after every buffer transfer with a narrow `TRANSFER_WRITE -> (GRAPHICS | COMPUTE | TRANSFER) MEMORY_READ` barrier.
+- **TBDR RenderPass & Transfer/Clear Barrier Narrowing**  
+  Replaces RenderPearl's global `VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT -> ALL_COMMANDS_BIT` stalls across `writeToBuffer`, `submitRenderPass()`, and 8 texture/buffer transfer & clear paths with narrow Synchronization2 stage/access dependencies, plus pure-attachment texture auditing.
 - **Disk-Persisted `VkPipelineCache` with Smart External Yield**  
   Persists compiled pipelines per GPU/driver UUID under `<gameDir>/cache/asvo/` and automatically yields to Iris's external pipeline cache when present.
 - **Optional Metal Performance HUD**  
@@ -40,8 +40,8 @@ GRADLE_USER_HOME="$PWD/cache/gradle" ./gradlew :fabric:build :neoforge:build --n
 ```
 
 Built JARs are emitted to:
-- `fabric/build/libs/asvo-fabric-26.3-0.1.0-alpha.1.jar`
-- `neoforge/build/libs/asvo-neoforge-26.3-0.1.0-alpha.1.jar`
+- `fabric/build/libs/asvo-fabric-26.3-0.1.0-alpha.2.jar`
+- `neoforge/build/libs/asvo-neoforge-26.3-0.1.0-alpha.2.jar`
 
 ## Documentation & Notices
 

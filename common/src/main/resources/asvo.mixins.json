@@ -4,9 +4,11 @@
   "package": "io.github.dracenw.asvo.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "NativeLibrariesBootstrapMixin",
     "VulkanCommandEncoderMixin",
     "VulkanDeviceMixin",
     "VulkanGpuBufferDirectMixin",
+    "VulkanGpuTextureMixin",
     "VulkanRenderPipelineMixin"
   ],
   "injectors": {

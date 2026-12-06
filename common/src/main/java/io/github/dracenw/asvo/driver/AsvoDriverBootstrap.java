@@ -3,6 +3,10 @@ package io.github.dracenw.asvo.driver;
 import io.github.dracenw.asvo.AsvoMod;
 import io.github.dracenw.asvo.AsvoPlatform;
 import io.github.dracenw.asvo.config.AsvoConfig;
+import org.lwjgl.system.Configuration;
+import org.lwjgl.system.FunctionProvider;
+import org.lwjgl.system.SharedLibrary;
+import org.lwjgl.vulkan.VK;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,8 +32,13 @@ public final class AsvoDriverBootstrap {
     private static final String LOADER_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan.1.dylib";
     private static final String ICD_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan_kosmickrisp.dylib";
     private static volatile MethodHandle setenvHandle;
+    private static volatile String activeLoaderPath;
 
     private AsvoDriverBootstrap() {}
+
+    public static String getActiveLoaderPath() {
+        return activeLoaderPath;
+    }
 
     public static void apply() {
         if (!AsvoConfig.isActive()) {
@@ -66,8 +75,7 @@ public final class AsvoDriverBootstrap {
         if (!loaderPath.isBlank()) {
             Path p = Path.of(loaderPath).toAbsolutePath().normalize();
             if (Files.isRegularFile(p)) {
-                System.setProperty("org.lwjgl.vulkan.libname", p.toString());
-                AsvoMod.LOGGER.info("[ASVO] Set org.lwjgl.vulkan.libname={}", p);
+                bindLoader(p.toString());
             } else {
                 AsvoMod.LOGGER.warn("[ASVO] vulkan_loader target not found: {}", loaderPath);
             }
@@ -97,14 +105,45 @@ public final class AsvoDriverBootstrap {
             if (!setEnv("VK_DRIVER_FILES", icdJson.toString())) {
                 return;
             }
-            if (System.getProperty("org.lwjgl.vulkan.libname") == null) {
-                System.setProperty("org.lwjgl.vulkan.libname", loaderOut.toString());
-            }
+            bindLoader(loaderOut.toString());
             AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.363) from {} (zero launcher args required)",
                     driverDir);
         } catch (IOException e) {
             AsvoMod.LOGGER.warn("[ASVO] Failed to stage bundled KosmicKrisp in {}; falling back to default MoltenVK",
                     driverDir, e);
+        }
+    }
+
+    private static void bindLoader(String loaderPath) {
+        String prevConfigured = Configuration.VULKAN_LIBRARY_NAME.get();
+        activeLoaderPath = loaderPath;
+        if (Configuration.VULKAN_EXPLICIT_INIT.get() == null) {
+            Configuration.VULKAN_EXPLICIT_INIT.set(Boolean.TRUE);
+        }
+        System.setProperty("org.lwjgl.vulkan.libname", loaderPath);
+        Configuration.VULKAN_LIBRARY_NAME.set(loaderPath);
+        if (prevConfigured != null && !prevConfigured.equals(loaderPath)) {
+            AsvoMod.LOGGER.info("[ASVO] Overrode pre-existing org.lwjgl.vulkan.libname '{}' -> '{}'",
+                    prevConfigured, loaderPath);
+        } else {
+            AsvoMod.LOGGER.info("[ASVO] Configured org.lwjgl.vulkan.libname={}", loaderPath);
+        }
+
+        try {
+            FunctionProvider fp;
+            try {
+                fp = VK.getFunctionProvider();
+            } catch (IllegalStateException notCreatedYet) {
+                fp = null;
+            }
+            if (fp instanceof SharedLibrary sl && !loaderPath.equals(sl.getPath())) {
+                String oldPath = sl.getPath();
+                VK.destroy();
+                VK.create(loaderPath);
+                AsvoMod.LOGGER.info("[ASVO] Rebound LWJGL VK loader from '{}' -> '{}'", oldPath, loaderPath);
+            }
+        } catch (Throwable t) {
+            AsvoMod.LOGGER.warn("[ASVO] Failed to check/rebind pre-initialized LWJGL VK loader", t);
         }
     }
 
