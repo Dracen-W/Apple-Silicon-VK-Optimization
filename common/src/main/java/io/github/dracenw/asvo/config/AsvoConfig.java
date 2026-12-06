@@ -19,6 +19,7 @@ public final class AsvoConfig {
     public static volatile boolean pipelineCache = true;
     public static volatile boolean umaZeroCopy = true;
     public static volatile boolean tbdrMemoryless = true;
+    public static volatile boolean fp16Shaders = true;
     public static volatile boolean allowNonAppleSilicon = false;
     public static volatile boolean useBundledKosmicKrisp = true;
     public static volatile String vulkanLoaderPath = "";
@@ -46,6 +47,7 @@ public final class AsvoConfig {
         pipelineCache = parseBool(props, "pipeline_cache", true);
         umaZeroCopy = parseBool(props, "uma_zero_copy", true);
         tbdrMemoryless = parseBool(props, "tbdr_memoryless", true);
+        fp16Shaders = parseBoolWithSysProp(props, "fp16_shaders", "asvo.fp16_shaders", true);
         allowNonAppleSilicon = parseBool(props, "allow_non_apple_silicon", false);
         useBundledKosmicKrisp = parseBoolWithSysProp(props, "use_bundled_kosmickrisp", "asvo.use_bundled_kosmickrisp", true);
         vulkanLoaderPath = parseString(props, "vulkan_loader", "asvo.vulkan_loader", "");
@@ -90,6 +92,7 @@ public final class AsvoConfig {
             defaults.setProperty("pipeline_cache", Boolean.toString(pipelineCache));
             defaults.setProperty("uma_zero_copy", Boolean.toString(umaZeroCopy));
             defaults.setProperty("tbdr_memoryless", Boolean.toString(tbdrMemoryless));
+            defaults.setProperty("fp16_shaders", Boolean.toString(fp16Shaders));
             defaults.setProperty("allow_non_apple_silicon", Boolean.toString(allowNonAppleSilicon));
             defaults.setProperty("use_bundled_kosmickrisp", Boolean.toString(useBundledKosmicKrisp));
             defaults.setProperty("vulkan_loader", vulkanLoaderPath);

@@ -3,8 +3,12 @@ package io.github.dracenw.asvo.mixin;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
+import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
+import com.mojang.renderpearl.backend.vulkan.init.VulkanFeature;
 import io.github.dracenw.asvo.cache.AsvoPipelineCacheRegistry;
 import io.github.dracenw.asvo.config.AsvoConfig;
+import io.github.dracenw.asvo.shader.AsvoShaderCapability;
+import io.github.dracenw.asvo.shader.AsvoShaderStats;
 import io.github.dracenw.asvo.tbdr.AsvoTbdrStats;
 import io.github.dracenw.asvo.uma.AsvoUmaBufferAccess;
 import io.github.dracenw.asvo.uma.AsvoUmaContext;
@@ -28,11 +32,25 @@ public abstract class VulkanDeviceMixin {
     private VkDevice vkDevice;
 
     @Shadow
+    @Final
+    private FeatureSet enabledFeatures;
+
+    @Shadow
     public abstract VulkanGpuBuffer createBuffer(Supplier<String> label, int usage, long size);
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void asvo$onDeviceCreated(CallbackInfo ci) {
         AsvoPipelineCacheRegistry.onDeviceCreated(this.vkDevice);
+        boolean float16 = false;
+        if (this.enabledFeatures != null && this.enabledFeatures.features() != null) {
+            for (VulkanFeature f : this.enabledFeatures.features()) {
+                if ("shaderFloat16".equals(f.name())) {
+                    float16 = true;
+                    break;
+                }
+            }
+        }
+        AsvoShaderCapability.onDeviceCreated(float16);
     }
 
     @Inject(
@@ -71,6 +89,8 @@ public abstract class VulkanDeviceMixin {
     private void asvo$onDeviceClosing(CallbackInfo ci) {
         AsvoUmaStats.logSummaryAndReset();
         AsvoTbdrStats.logSummaryAndReset();
+        AsvoShaderStats.logSummaryAndReset();
+        AsvoShaderCapability.onDeviceClosing();
         AsvoPipelineCacheRegistry.onDeviceClosing(this.vkDevice);
     }
 }

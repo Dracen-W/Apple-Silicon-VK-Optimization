@@ -30,9 +30,9 @@ public final class AsvoMod {
         AsvoDriverBootstrap.apply();
 
         if (AsvoConfig.isActive()) {
-            LOGGER.info("[ASVO] Initialized ({}) on {} | active=true (pipelineCache={}, umaZeroCopy={}, tbdrMemoryless={})",
+            LOGGER.info("[ASVO] Initialized ({}) on {} | active=true (pipelineCache={}, umaZeroCopy={}, tbdrMemoryless={}, fp16Shaders={})",
                     loaderName, AsvoPlatform.summary(),
-                    AsvoConfig.pipelineCache, AsvoConfig.umaZeroCopy, AsvoConfig.tbdrMemoryless);
+                    AsvoConfig.pipelineCache, AsvoConfig.umaZeroCopy, AsvoConfig.tbdrMemoryless, AsvoConfig.fp16Shaders);
         } else {
             LOGGER.info("[ASVO] Initialized ({}) on {} | dormant (non-Apple-Silicon or disabled in config)",
                     loaderName, AsvoPlatform.summary());

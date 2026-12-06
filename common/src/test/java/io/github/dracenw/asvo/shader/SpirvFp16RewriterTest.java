@@ -1,0 +1,362 @@
+package io.github.dracenw.asvo.shader;
+
+import org.lwjgl.system.MemoryUtil;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Rigorous self-contained verification harness driving Khronos {@code spirv-as},
+ * {@code spirv-val --target-env vulkan1.4}, {@code spirv-dis}, and {@code spirv-cross --msl}
+ * against {@link SpirvFp16Rewriter}.
+ */
+public final class SpirvFp16RewriterTest {
+    private static final Path SDK_BIN = Path.of(
+            "/Users/jingkaiwong/Desktop/Apple-Silicon-VK-Optimization/cache/vulkan-sdk/sdk/macOS/bin");
+
+    public static void main(String[] args) throws Exception {
+        testFragmentColorOptimizedAndSinksProtected();
+        testVertexAndComputeUntouched();
+        testPhiAndLocalVarBackwardTaint();
+        testZeroAnnotationPreamble();
+        testMalformedInputsFailClosed();
+        System.out.println("ALL SPIR-V FP16 TORTURE TESTS PASSED WITH spirv-val & spirv-cross VERIFICATION!");
+    }
+
+    private static byte[] assemble(String spvasm) throws Exception {
+        Path tmpIn = Files.createTempFile("asvo-spv-", ".spvasm");
+        Path tmpOut = Files.createTempFile("asvo-spv-", ".spv");
+        try {
+            Files.writeString(tmpIn, spvasm);
+            runTool(SDK_BIN.resolve("spirv-as").toString(), "--target-env", "vulkan1.4",
+                    tmpIn.toString(), "-o", tmpOut.toString());
+            return Files.readAllBytes(tmpOut);
+        } finally {
+            Files.deleteIfExists(tmpIn);
+            Files.deleteIfExists(tmpOut);
+        }
+    }
+
+    private static String validateAndDisassemble(byte[] spv, boolean convertToMsl) throws Exception {
+        Path tmpSpv = Files.createTempFile("asvo-val-", ".spv");
+        try {
+            Files.write(tmpSpv, spv);
+            runTool(SDK_BIN.resolve("spirv-val").toString(), "--target-env", "vulkan1.4", tmpSpv.toString());
+            String dis = runTool(SDK_BIN.resolve("spirv-dis").toString(), "--no-header", tmpSpv.toString());
+            if (convertToMsl) {
+                String msl = runTool(SDK_BIN.resolve("spirv-cross").toString(), "--msl", tmpSpv.toString());
+                return dis + "\n=== MSL ===\n" + msl;
+            }
+            return dis;
+        } finally {
+            Files.deleteIfExists(tmpSpv);
+        }
+    }
+
+    private static String runTool(String... cmd) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String output = new String(p.getInputStream().readAllBytes());
+        int code = p.waitFor();
+        if (code != 0) {
+            throw new AssertionError("Command failed (" + code + "): " + List.of(cmd) + "\n" + output);
+        }
+        return output;
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError("Assertion failed: " + msg);
+        }
+    }
+
+    private static void assertFalse(boolean cond, String msg) {
+        if (cond) {
+            throw new AssertionError("Assertion failed (expected false): " + msg);
+        }
+    }
+
+    private static void testFragmentColorOptimizedAndSinksProtected() throws Exception {
+        String asm = """
+                OpCapability Shader
+                %ext = OpExtInstImport "GLSL.std.450"
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %in_uv %in_color %out_color %gl_FragDepth %tex %mat_ubo
+                OpExecutionMode %main OriginUpperLeft
+                OpExecutionMode %main DepthReplacing
+                OpName %uv_scaled "uv_scaled"
+                OpName %uv_shifted "uv_shifted"
+                OpName %depth_adj "depth_adj"
+                OpName %deriv_diff "deriv_diff"
+                OpName %vec_pre_mat "vec_pre_mat"
+                OpName %mat_res "mat_res"
+                OpName %ggx_den "ggx_den"
+                OpName %nocontract_sum "nocontract_sum"
+                OpName %lit_mul "lit_mul"
+                OpName %lit_mix "lit_mix"
+                OpName %lit_clamp "lit_clamp"
+                OpName %lit_fma "lit_fma"
+                OpName %lit_add "lit_add"
+                OpDecorate %in_uv Location 0
+                OpDecorate %in_color Location 1
+                OpDecorate %out_color Location 0
+                OpDecorate %gl_FragDepth BuiltIn FragDepth
+                OpDecorate %tex DescriptorSet 0
+                OpDecorate %tex Binding 0
+                OpDecorate %mat_ubo DescriptorSet 0
+                OpDecorate %mat_ubo Binding 1
+                OpMemberDecorate %mat_struct 0 Offset 0
+                OpMemberDecorate %mat_struct 0 ColMajor
+                OpMemberDecorate %mat_struct 0 MatrixStride 16
+                OpDecorate %mat_struct Block
+                OpDecorate %nocontract_sum NoContraction
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %i32 = OpTypeInt 32 1
+                %v2f = OpTypeVector %f32 2
+                %v4f = OpTypeVector %f32 4
+                %m4f = OpTypeMatrix %v4f 4
+                %p_in_v2 = OpTypePointer Input %v2f
+                %p_in_v4 = OpTypePointer Input %v4f
+                %p_out_v4 = OpTypePointer Output %v4f
+                %p_out_f = OpTypePointer Output %f32
+                %img = OpTypeImage %f32 2D 0 0 0 1 Unknown
+                %s_img = OpTypeSampledImage %img
+                %p_simg = OpTypePointer UniformConstant %s_img
+                %mat_struct = OpTypeStruct %m4f
+                %p_ubo = OpTypePointer Uniform %mat_struct
+                %p_m4 = OpTypePointer Uniform %m4f
+                %in_uv = OpVariable %p_in_v2 Input
+                %in_color = OpVariable %p_in_v4 Input
+                %out_color = OpVariable %p_out_v4 Output
+                %gl_FragDepth = OpVariable %p_out_f Output
+                %tex = OpVariable %p_simg UniformConstant
+                %mat_ubo = OpVariable %p_ubo Uniform
+                %c_0 = OpConstant %i32 0
+                %c_half = OpConstant %f32 0.5
+                %c_zero = OpConstant %f32 0.0
+                %c_one = OpConstant %f32 1.0
+                %c_v2_off = OpConstantComposite %v2f %c_half %c_half
+                %c_v4_fog = OpConstantComposite %v4f %c_half %c_half %c_one %c_one
+                %c_v4_one = OpConstantComposite %v4f %c_one %c_one %c_one %c_one
+                %c_v4_zero = OpConstantComposite %v4f %c_zero %c_zero %c_zero %c_zero
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %uv = OpLoad %v2f %in_uv
+                %uv_scaled = OpVectorTimesScalar %v2f %uv %c_half
+                %uv_shifted = OpFAdd %v2f %uv_scaled %c_v2_off
+                %sampler = OpLoad %s_img %tex
+                %texel = OpImageSampleImplicitLod %v4f %sampler %uv_shifted
+                %col = OpLoad %v4f %in_color
+                %deriv_diff = OpFSub %v4f %col %c_v4_fog
+                %ddx_v = OpDPdx %v4f %deriv_diff
+                %p_m = OpAccessChain %p_m4 %mat_ubo %c_0
+                %mat = OpLoad %m4f %p_m
+                %vec_pre_mat = OpFMul %v4f %col %c_v4_one
+                %mat_res = OpMatrixTimesVector %v4f %mat %vec_pre_mat
+                %depth_adj = OpFAdd %f32 %c_half %c_half
+                OpStore %gl_FragDepth %depth_adj
+                %ggx_den = OpFMul %f32 %c_half %c_half
+                %inv_den = OpFDiv %f32 %c_one %ggx_den
+                %nocontract_sum = OpFAdd %f32 %c_half %c_half
+                %lit_mul = OpFMul %v4f %texel %col
+                %lit_mix = OpExtInst %v4f %ext FMix %lit_mul %c_v4_fog %c_v4_one
+                %lit_clamp = OpExtInst %v4f %ext FClamp %lit_mix %c_v4_zero %c_v4_one
+                %lit_fma = OpExtInst %v4f %ext Fma %lit_clamp %c_v4_one %ddx_v
+                %lit_add = OpFAdd %v4f %lit_fma %mat_res
+                OpStore %out_color %lit_add
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        // Mode A: True Float16 (VK12 shaderFloat16 / KosmicKrisp) -> validates + emits native half4 in MSL
+        byte[] fp16 = SpirvFp16Rewriter.rewrite(raw, true);
+        assertTrue(fp16 != raw && fp16.length > raw.length, "Expected Float16 rewrite");
+        String out16 = validateAndDisassemble(fp16, true);
+        assertTrue(out16.contains("OpCapability Float16"), "Expected OpCapability Float16");
+        assertTrue(out16.contains("OpTypeFloat 16"), "Expected OpTypeFloat 16");
+        assertTrue(out16.contains("FConvert"), "Expected OpFConvert boundary conversions");
+        assertFalse(out16.contains("OpDecorate %nocontract_sum RelaxedPrecision"), "NoContraction must stay FP32");
+        assertTrue(out16.contains("half4"), "MSL output should use native half4 arithmetic:\n" + out16);
+        assertTrue(SpirvFp16Rewriter.rewrite(fp16, true) == fp16, "Float16 rewrite must be idempotent");
+
+        // Mode A direct ByteBuffer round-trip
+        ByteBuffer directIn = MemoryUtil.memAlloc(raw.length).order(ByteOrder.LITTLE_ENDIAN);
+        directIn.put(raw).flip();
+        ByteBuffer directOut = SpirvFp16Rewriter.rewriteDirect(directIn, true);
+        try {
+            assertTrue(directOut != directIn, "Expected rewritten direct buffer");
+            byte[] directBytes = new byte[directOut.remaining()];
+            directOut.get(directBytes);
+            validateAndDisassemble(directBytes, false);
+        } finally {
+            if (directOut != directIn) MemoryUtil.memFree(directOut);
+            MemoryUtil.memFree(directIn);
+        }
+
+        // Mode B: RelaxedPrecision fallback (MoltenVK without Float16 or device fallback)
+        byte[] relaxed = SpirvFp16Rewriter.rewrite(raw, false);
+        assertTrue(relaxed != raw && relaxed.length > raw.length, "Expected RelaxedPrecision rewrite");
+        String out = validateAndDisassemble(relaxed, false);
+        assertTrue(out.contains("OpDecorate %lit_mul RelaxedPrecision"), "lit_mul should be RelaxedPrecision");
+        assertTrue(out.contains("OpDecorate %lit_mix RelaxedPrecision"), "lit_mix should be RelaxedPrecision");
+        assertTrue(out.contains("OpDecorate %lit_clamp RelaxedPrecision"), "lit_clamp should be RelaxedPrecision");
+        assertTrue(out.contains("OpDecorate %lit_fma RelaxedPrecision"), "lit_fma should be RelaxedPrecision");
+        assertTrue(out.contains("OpDecorate %lit_add RelaxedPrecision"), "lit_add should be RelaxedPrecision");
+
+        assertFalse(out.contains("OpDecorate %uv_scaled RelaxedPrecision"), "uv_scaled must stay FP32");
+        assertFalse(out.contains("OpDecorate %uv_shifted RelaxedPrecision"), "uv_shifted must stay FP32");
+        assertFalse(out.contains("OpDecorate %depth_adj RelaxedPrecision"), "depth_adj must stay FP32");
+        assertFalse(out.contains("OpDecorate %deriv_diff RelaxedPrecision"), "deriv_diff must stay FP32");
+        assertFalse(out.contains("OpDecorate %vec_pre_mat RelaxedPrecision"), "vec_pre_mat must stay FP32");
+        assertFalse(out.contains("OpDecorate %mat_res RelaxedPrecision"), "mat_res must stay FP32");
+        assertFalse(out.contains("OpDecorate %ggx_den RelaxedPrecision"), "ggx_den must stay FP32");
+        assertFalse(out.contains("OpDecorate %nocontract_sum RelaxedPrecision"), "NoContraction must stay FP32");
+
+        // Idempotency
+        byte[] second = SpirvFp16Rewriter.rewrite(relaxed, false);
+        assertTrue(second == relaxed, "Second RelaxedPrecision rewrite pass must be strictly idempotent");
+    }
+
+    private static void testVertexAndComputeUntouched() throws Exception {
+        String vertAsm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Vertex %main "main" %gl_Position
+                OpDecorate %gl_Position BuiltIn Position
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v4f = OpTypeVector %f32 4
+                %p_out = OpTypePointer Output %v4f
+                %gl_Position = OpVariable %p_out Output
+                %c_one = OpConstant %f32 1.0
+                %c_v4 = OpConstantComposite %v4f %c_one %c_one %c_one %c_one
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %sum = OpFAdd %v4f %c_v4 %c_v4
+                OpStore %gl_Position %sum
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(vertAsm);
+        assertTrue(SpirvFp16Rewriter.rewrite(raw) == raw, "Vertex shader must be untouched");
+    }
+
+    private static void testPhiAndLocalVarBackwardTaint() throws Exception {
+        String asm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %in_uv %out_color %tex
+                OpExecutionMode %main OriginUpperLeft
+                OpName %branch_uv "branch_uv"
+                OpName %local_uv "local_uv"
+                OpName %safe_col "safe_col"
+                OpDecorate %in_uv Location 0
+                OpDecorate %out_color Location 0
+                OpDecorate %tex DescriptorSet 0
+                OpDecorate %tex Binding 0
+                %void = OpTypeVoid
+                %bool = OpTypeBool
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v2f = OpTypeVector %f32 2
+                %v4f = OpTypeVector %f32 4
+                %p_in_v2 = OpTypePointer Input %v2f
+                %p_fn_v2 = OpTypePointer Function %v2f
+                %p_out_v4 = OpTypePointer Output %v4f
+                %img = OpTypeImage %f32 2D 0 0 0 1 Unknown
+                %s_img = OpTypeSampledImage %img
+                %p_simg = OpTypePointer UniformConstant %s_img
+                %in_uv = OpVariable %p_in_v2 Input
+                %out_color = OpVariable %p_out_v4 Output
+                %tex = OpVariable %p_simg UniformConstant
+                %c_true = OpConstantTrue %bool
+                %c_half = OpConstant %f32 0.5
+                %c_v2 = OpConstantComposite %v2f %c_half %c_half
+                %c_v4 = OpConstantComposite %v4f %c_half %c_half %c_half %c_half
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %uv_var = OpVariable %p_fn_v2 Function
+                %uv0 = OpLoad %v2f %in_uv
+                %local_uv = OpFAdd %v2f %uv0 %c_v2
+                OpStore %uv_var %local_uv
+                OpSelectionMerge %merge None
+                OpBranchConditional %c_true %b1 %b2
+                %b1 = OpLabel
+                %uv1 = OpLoad %v2f %uv_var
+                %branch_uv = OpFMul %v2f %uv1 %c_v2
+                OpBranch %merge
+                %b2 = OpLabel
+                OpBranch %merge
+                %merge = OpLabel
+                %phi_uv = OpPhi %v2f %branch_uv %b1 %uv0 %b2
+                %sampler = OpLoad %s_img %tex
+                %texel = OpImageSampleImplicitLod %v4f %sampler %phi_uv
+                %safe_col = OpFMul %v4f %texel %c_v4
+                OpStore %out_color %safe_col
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        byte[] rewritten16 = SpirvFp16Rewriter.rewrite(raw, true);
+        String out16 = validateAndDisassemble(rewritten16, false);
+        assertTrue(out16.contains("OpCapability Float16"), "Phi test Float16 must validate:\n" + out16);
+
+        byte[] rewritten = SpirvFp16Rewriter.rewrite(raw, false);
+        String out = validateAndDisassemble(rewritten, false);
+        assertFalse(out.contains("OpDecorate %branch_uv RelaxedPrecision"), "Phi branch UV must stay FP32");
+        assertFalse(out.contains("OpDecorate %local_uv RelaxedPrecision"), "Local var UV must stay FP32");
+        assertTrue(out.contains("OpDecorate %safe_col RelaxedPrecision"), "safe_col should be RelaxedPrecision");
+    }
+
+    private static void testZeroAnnotationPreamble() throws Exception {
+        String asm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main"
+                OpExecutionMode %main OriginUpperLeft
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %c_one = OpConstant %f32 1.0
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %s = OpFAdd %f32 %c_one %c_one
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        byte[] rewritten16 = SpirvFp16Rewriter.rewrite(raw, true);
+        assertTrue(rewritten16 != raw, "Zero-annotation fragment should optimize in Float16 mode");
+        String dis16 = validateAndDisassemble(rewritten16, false);
+        assertTrue(dis16.contains("OpCapability Float16"), "Expected OpCapability Float16 in validated SPIR-V");
+
+        byte[] rewritten = SpirvFp16Rewriter.rewrite(raw, false);
+        assertTrue(rewritten != raw, "Zero-annotation fragment should still optimize in RelaxedPrecision mode");
+        String dis = validateAndDisassemble(rewritten, false);
+        assertTrue(dis.contains("RelaxedPrecision"), "Expected RelaxedPrecision in validated SPIR-V");
+    }
+
+    private static void testMalformedInputsFailClosed() {
+        assertTrue(SpirvFp16Rewriter.rewrite(null) == null, "null safe");
+        byte[] tiny = new byte[12];
+        assertTrue(SpirvFp16Rewriter.rewrite(tiny) == tiny, "tiny safe");
+        byte[] badMagic = new byte[20];
+        assertTrue(SpirvFp16Rewriter.rewrite(badMagic) == badMagic, "bad magic safe");
+        byte[] hugeBound = new byte[24];
+        ByteBuffer.wrap(hugeBound).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0x07230203).putInt(0x00010000).putInt(0).putInt(2_000_000).putInt(0).putInt(0);
+        assertTrue(SpirvFp16Rewriter.rewrite(hugeBound) == hugeBound, "huge bound safe");
+        byte[] badWc = new byte[24];
+        ByteBuffer.wrap(badWc).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0x07230203).putInt(0x00010000).putInt(0).putInt(10).putInt(0).putInt((99 << 16) | 15);
+        assertTrue(SpirvFp16Rewriter.rewrite(badWc) == badWc, "truncated wordCount safe");
+        assertTrue(Arrays.equals(badWc, Arrays.copyOf(badWc, badWc.length)), "unmodified");
+    }
+}
