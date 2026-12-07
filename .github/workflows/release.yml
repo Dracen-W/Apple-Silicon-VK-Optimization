@@ -1,0 +1,115 @@
+name: Build & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create or update GitHub Release for gradle.properties mod_version'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version metadata from gradle.properties
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          read_prop() {
+            grep -E "^$1=" gradle.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]'
+          }
+          mod_id="$(read_prop mod_id)"
+          mod_version="$(read_prop mod_version)"
+          mc_version="$(read_prop mc_version)"
+          java_version="$(read_prop java_version)"
+          echo "mod_id=${mod_id}" >> "$GITHUB_OUTPUT"
+          echo "mod_version=${mod_version}" >> "$GITHUB_OUTPUT"
+          echo "mc_version=${mc_version}" >> "$GITHUB_OUTPUT"
+          echo "java_version=${java_version}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            expected_tag="v${mod_version}"
+            if [[ "${GITHUB_REF_NAME}" != "${expected_tag}" ]]; then
+              echo "Error: Git tag '${GITHUB_REF_NAME}' does not match gradle.properties mod_version '${expected_tag}'." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Set up JDK ${{ steps.meta.outputs.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ steps.meta.outputs.java_version }}
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Fabric and NeoForge JARs
+        run: |
+          chmod +x gradlew
+          ./gradlew :fabric:build :neoforge:build --no-daemon
+
+      - name: Verify versioned JARs and bundled assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          id="${{ steps.meta.outputs.mod_id }}"
+          mc="${{ steps.meta.outputs.mc_version }}"
+          ver="${{ steps.meta.outputs.mod_version }}"
+          fabric_jar="fabric/build/libs/${id}-fabric-${mc}-${ver}.jar"
+          neoforge_jar="neoforge/build/libs/${id}-neoforge-${mc}-${ver}.jar"
+
+          for jar in "${fabric_jar}" "${neoforge_jar}"; do
+            if [[ ! -f "${jar}" ]]; then
+              echo "Missing expected artifact: ${jar}" >&2
+              exit 1
+            fi
+            contents="$(unzip -l "${jar}")"
+            for required in \
+              "META-INF/asvo-driver/macos-arm64/libvulkan.1.dylib" \
+              "META-INF/asvo-driver/macos-arm64/libvulkan_kosmickrisp.dylib" \
+              "assets/asvo/icon.png"; do
+              grep -q "${required}" <<< "${contents}" || {
+                echo "Missing ${required} inside ${jar}" >&2
+                exit 1
+              }
+            done
+          done
+
+          mkdir -p release-artifacts
+          cp "${fabric_jar}" "${neoforge_jar}" release-artifacts/
+          (cd release-artifacts && sha256sum *.jar > SHA256SUMS.txt)
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.mod_id }}-${{ steps.meta.outputs.mc_version }}-${{ steps.meta.outputs.mod_version }}
+          path: release-artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.mod_version }}
+          name: ASVO v${{ steps.meta.outputs.mod_version }} (MC ${{ steps.meta.outputs.mc_version }})
+          generate_release_notes: true
+          files: release-artifacts/*

@@ -5,6 +5,17 @@ plugins {
 repositories {
     mavenCentral()
     maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'Modrinth'
+                url = 'https://api.modrinth.com/maven'
+            }
+        }
+        filter {
+            includeGroup 'maven.modrinth'
+        }
+    }
 }
 
 // Strict architectural rule: `common/` MUST NOT import any `net.neoforged.*` or `net.fabricmc.*` classes.
@@ -18,13 +29,24 @@ dependencies {
     def sodiumApiJar = rootProject.file('cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar')
     if (sodiumApiJar.exists()) {
         compileOnly files(sodiumApiJar)
+    } else {
+        compileOnly('maven.modrinth:sodium:mc26.3-0.9.4-beta.2-neoforge') {
+            transitive = false
+        }
     }
 }
 
-def bundledDriverLibDir = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib')
-def bundledLoaderDylib = new File(bundledDriverLibDir, 'libvulkan.1.dylib')
+def prebuiltDriverDir = rootProject.file('native/kosmickrisp/prebuilt/macos-arm64')
+def cachedLoaderDylib = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib/libvulkan.1.dylib')
+def prebuiltLoaderDylib = new File(prebuiltDriverDir, 'libvulkan.1.dylib')
+def bundledLoaderDylib = cachedLoaderDylib.exists() ? cachedLoaderDylib : prebuiltLoaderDylib
+
 def expKosmicDylib = rootProject.file('cache/kosmickrisp-exp/libvulkan_kosmickrisp.dylib')
-def bundledKosmicDylib = expKosmicDylib.exists() ? expKosmicDylib : new File(bundledDriverLibDir, 'libvulkan_kosmickrisp.dylib')
+def sdkKosmicDylib = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib/libvulkan_kosmickrisp.dylib')
+def prebuiltKosmicDylib = new File(prebuiltDriverDir, 'libvulkan_kosmickrisp.dylib')
+def bundledKosmicDylib = expKosmicDylib.exists()
+        ? expKosmicDylib
+        : (prebuiltKosmicDylib.exists() ? prebuiltKosmicDylib : sdkKosmicDylib)
 
 tasks.named('processResources', ProcessResources) {
     from(rootProject.file('THIRD_PARTY_NOTICES.md')) {

@@ -18,7 +18,7 @@
 | **Sodium** | `>= 0.9.4-beta.2`（**必需**） | 已基于 `0.9.4-beta.2+mc26.3` 实测；NeoForge 端请使用较新版本的 NeoForge（旧版 NeoForge 与 Sodium `beta.2` 存在箱子透明兼容 bug） |
 | **Iris** | `>= 1.12.1-snapshot`（**必需**） | **Iris `1.12.3+`（推荐）** 现已正式上架 **Modrinth**，同时也兼容早期的 `1.12.1-snapshot+mc26.3`（如 `build.6048`）GitHub 构建版。 |
 
-## 核心特性（`0.1.0-alpha.6`）
+## 核心特性（`1.0.0`）
 
 - **零参数内置 KosmicKrisp 驱动（Vulkan `1.4.368` on Metal 4）**：在 Apple Silicon + macOS 26+ 上自动释放内置实验驱动（基于上游 Mesa `5c23a0a` + 5 个引用 MR + ASVO 适配的 MetalFX Spatial 补丁）并通过 Java 25 FFM `setenv` 自动切换、重绑 LWJGL，无需手动配置启动参数。
 - **原生 Apple MetalFX Spatial 3D 超分与动态分辨率 DRS（`MTL4FXSpatialScaler`）**：仅按缩放比例渲染 3D 世界与光影（支持 `30%–100%`，默认 `75%`），UI、HUD 与字体始终保持 100% 原生清晰度，并默认开启基于帧耗时滞回区间与防抖冷却的 **动态分辨率缩放 (DRS)**（`50%–100%` 离散档位，目标 `30–120 FPS`）。`50%–95%` 在 KosmicKrisp 上优先走原生 MetalFX Spatial（最高 2 倍超分）；`30%–45%` 或不支持时自动切换至内联 5-tap AMD FidelityFX CAS / 线性缩放。
@@ -54,8 +54,8 @@ GRADLE_USER_HOME="$PWD/cache/gradle" ./gradlew :fabric:build :neoforge:build --n
 ```
 
 构建产物位于：
-- `fabric/build/libs/asvo-fabric-26.3-0.1.0-alpha.6.jar`
-- `neoforge/build/libs/asvo-neoforge-26.3-0.1.0-alpha.6.jar`
+- `fabric/build/libs/asvo-fabric-26.3-1.0.0.jar`
+- `neoforge/build/libs/asvo-neoforge-26.3-1.0.0.jar`
 
 > 提示：编译 Sodium UI 集成模块需将 Sodium 0.9.4 API JAR 置于 `cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar`。
 
@@ -64,6 +64,7 @@ GRADLE_USER_HOME="$PWD/cache/gradle" ./gradlew :fabric:build :neoforge:build --n
 - English README：[README.md](README.md)
 - 技术架构与路线图：[docs/ROADMAP.md](docs/ROADMAP.md)
 - KosmicKrisp 实验驱动补丁与上游 MR 完整列表：[native/kosmickrisp/PATCHES.md](native/kosmickrisp/PATCHES.md)
+- 预编译驱动源码来源、校验和与完整复现构建教程：[native/kosmickrisp/prebuilt/macos-arm64/README.md](native/kosmickrisp/prebuilt/macos-arm64/README.md)
 - KosmicKrisp 手动基线测试指南：[docs/KOSMICKRISP_BASELINE_GUIDE.md](docs/KOSMICKRISP_BASELINE_GUIDE.md)
 - 第三方代码与开源归因（含 Mesa Draft MR `!46529`）：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - 开源协议：[LICENSE](LICENSE)（MIT）

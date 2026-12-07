@@ -18,7 +18,7 @@ Apple Silicon Vulkan & Metal 4 performance and power-efficiency optimization mod
 | **Sodium** | `>= 0.9.4-beta.2` **(Required)** | Tested on `0.9.4-beta.2+mc26.3`. On NeoForge, use an up-to-date NeoForge build (older NeoForge builds caused invisible chests with Sodium `beta.2`). |
 | **Iris** | `>= 1.12.1-snapshot` **(Required)** | **Iris `1.12.3+` (recommended)** is now published on **Modrinth**; also compatible with earlier `1.12.1-snapshot+mc26.3` (`build.6048`) GitHub snapshot builds. |
 
-## Key Features (`0.1.0-alpha.6`)
+## Key Features (`1.0.0`)
 
 - **Bundled KosmicKrisp Driver (`Vulkan 1.4.368` on Metal 4)**: Auto-stages `libvulkan.1.dylib` and an experimental Mesa KosmicKrisp build (`5c23a0a` + 5 upstream MRs + ASVO MetalFX Spatial) into `<gameDir>/cache/asvo/driver/` via Java 25 FFM `setenv` and auto-rebinds LWJGL `VK` with zero launcher flags.
 - **Native Apple MetalFX Spatial 3D Upscaling & DRS (`MTL4FXSpatialScaler`)**: Renders only the 3D world & shaderpacks at scaled resolution (`30%–100%`, `75%` default) while keeping HUD, fonts, and GUI at 100% native resolution, plus **Dynamic Resolution Scaling (DRS)** enabled by default (`50%–100%` hysteresis steps targeting `30–120 FPS`). Reconstructs via native MetalFX Spatial (`50%–95%`, up to 2× per axis) on KosmicKrisp, or automatically uses inline 5-tap AMD FidelityFX CAS (`30%–45%` or fallback) / linear blit.
@@ -54,8 +54,8 @@ GRADLE_USER_HOME="$PWD/cache/gradle" ./gradlew :fabric:build :neoforge:build --n
 ```
 
 Output JARs:
-- `fabric/build/libs/asvo-fabric-26.3-0.1.0-alpha.6.jar`
-- `neoforge/build/libs/asvo-neoforge-26.3-0.1.0-alpha.6.jar`
+- `fabric/build/libs/asvo-fabric-26.3-1.0.0.jar`
+- `neoforge/build/libs/asvo-neoforge-26.3-1.0.0.jar`
 
 > Note: Compiling `AsvoSodiumConfigEntryPoint` expects the Sodium 0.9.4 API JAR at `cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar` (auto-detected by `common/build.gradle`).
 
@@ -64,6 +64,7 @@ Output JARs:
 - Simplified Chinese README: [README_ZH.md](README_ZH.md)
 - Architecture & Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Experimental KosmicKrisp Patch Set & Upstream MR Citations: [native/kosmickrisp/PATCHES.md](native/kosmickrisp/PATCHES.md)
+- Prebuilt Driver Provenance & Reproducible Build Guide: [native/kosmickrisp/prebuilt/macos-arm64/README.md](native/kosmickrisp/prebuilt/macos-arm64/README.md)
 - KosmicKrisp Baseline Guide: [docs/KOSMICKRISP_BASELINE_GUIDE.md](docs/KOSMICKRISP_BASELINE_GUIDE.md)
 - Third-Party Notices & Attributions (incl. Mesa `!46529`): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - License: [LICENSE](LICENSE) (MIT)
