@@ -4,7 +4,7 @@ Apple Silicon VK Optimization (ASVO) optionally bundles prebuilt runtime binarie
 
 ## 1. Mesa KosmicKrisp (`libvulkan_kosmickrisp.dylib`)
 - **Project**: Mesa 3D Graphics Library — KosmicKrisp Vulkan-on-Metal driver (`gitlab.freedesktop.org/mesa/mesa`)
-- **Source Build**: Upstream Mesa `main` commit `5c23a0a` (Vulkan `1.4.368`) with cited upstream MRs [`!46404`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46404), [`!46402`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46402), [`!46361`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46361), [`!46829`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46829), [`!46989`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46989) (see `native/kosmickrisp/PATCHES.md`)
+- **Source Build**: Upstream Mesa `main` commit `5c23a0a` (Vulkan `1.4.368`) with cited upstream MRs [`!46404`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46404), [`!46402`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46402), [`!46361`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46361), [`!46829`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46829), [`!46989`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46989), and `MTL4FXSpatialScaler` adaptation of [`!46529`](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529) (Sercan Firat / `@nivogli`, see `native/kosmickrisp/PATCHES.md`)
 - **License**: MIT License (Mesa / LunarG / contributors)
 
 ## 2. Khronos Vulkan Loader (`libvulkan.1.dylib`)

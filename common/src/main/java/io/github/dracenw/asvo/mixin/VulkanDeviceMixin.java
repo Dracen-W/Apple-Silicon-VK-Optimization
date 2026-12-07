@@ -1,6 +1,7 @@
 package io.github.dracenw.asvo.mixin;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
@@ -13,6 +14,7 @@ import io.github.dracenw.asvo.tbdr.AsvoTbdrStats;
 import io.github.dracenw.asvo.uma.AsvoUmaBufferAccess;
 import io.github.dracenw.asvo.uma.AsvoUmaContext;
 import io.github.dracenw.asvo.uma.AsvoUmaStats;
+import io.github.dracenw.asvo.upscale.AsvoUpscaler;
 import org.lwjgl.vulkan.VkDevice;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -36,11 +38,16 @@ public abstract class VulkanDeviceMixin {
     private FeatureSet enabledFeatures;
 
     @Shadow
+    @Final
+    private VulkanCommandEncoder commandEncoder;
+
+    @Shadow
     public abstract VulkanGpuBuffer createBuffer(Supplier<String> label, int usage, long size);
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void asvo$onDeviceCreated(CallbackInfo ci) {
         AsvoPipelineCacheRegistry.onDeviceCreated(this.vkDevice);
+        AsvoUpscaler.setActiveCommandEncoder(this.commandEncoder);
         boolean float16 = false;
         if (this.enabledFeatures != null && this.enabledFeatures.features() != null) {
             for (VulkanFeature f : this.enabledFeatures.features()) {
@@ -87,6 +94,7 @@ public abstract class VulkanDeviceMixin {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void asvo$onDeviceClosing(CallbackInfo ci) {
+        AsvoUpscaler.setActiveCommandEncoder(null);
         AsvoUmaStats.logSummaryAndReset();
         AsvoTbdrStats.logSummaryAndReset();
         AsvoShaderStats.logSummaryAndReset();

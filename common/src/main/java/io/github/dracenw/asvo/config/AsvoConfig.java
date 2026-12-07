@@ -22,7 +22,7 @@ public final class AsvoConfig {
     public static volatile boolean fp16Shaders = true;
     public static volatile float renderScale = 0.75f;
     public static volatile float casSharpness = 0.65f;
-    public static volatile String upscalerMode = "cas";
+    public static volatile String upscalerMode = "auto";
     public static volatile boolean allowNonAppleSilicon = false;
     public static volatile boolean useBundledKosmicKrisp = true;
     public static volatile String vulkanLoaderPath = "";
@@ -53,7 +53,7 @@ public final class AsvoConfig {
         fp16Shaders = parseBoolWithSysProp(props, "fp16_shaders", "asvo.fp16_shaders", true);
         renderScale = parseFloat(props, "render_scale", "asvo.render_scale", 0.75f, 0.50f, 1.00f);
         casSharpness = parseFloat(props, "cas_sharpness", "asvo.cas_sharpness", 0.65f, 0.0f, 1.0f);
-        upscalerMode = parseString(props, "upscaler", "asvo.upscaler", "cas");
+        upscalerMode = parseString(props, "upscaler", "asvo.upscaler", "auto");
         allowNonAppleSilicon = parseBool(props, "allow_non_apple_silicon", false);
         useBundledKosmicKrisp = parseBoolWithSysProp(props, "use_bundled_kosmickrisp", "asvo.use_bundled_kosmickrisp", true);
         vulkanLoaderPath = parseString(props, "vulkan_loader", "asvo.vulkan_loader", "");

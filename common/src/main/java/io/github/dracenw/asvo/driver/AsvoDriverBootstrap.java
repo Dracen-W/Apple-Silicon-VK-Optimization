@@ -28,16 +28,21 @@ import java.nio.file.StandardCopyOption;
  * properties before RenderPearl/LWJGL initializes Vulkan.
  */
 public final class AsvoDriverBootstrap {
-    private static final String DRIVER_VERSION_DIR = "kosmickrisp-exp-5c23a0a";
+    private static final String DRIVER_VERSION_DIR = "kosmickrisp-exp-5c23a0a-mfx";
     private static final String LOADER_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan.1.dylib";
     private static final String ICD_RESOURCE = "/META-INF/asvo-driver/macos-arm64/libvulkan_kosmickrisp.dylib";
     private static volatile MethodHandle setenvHandle;
     private static volatile String activeLoaderPath;
+    private static volatile boolean metalFxSpatialAvailable;
 
     private AsvoDriverBootstrap() {}
 
     public static String getActiveLoaderPath() {
         return activeLoaderPath;
+    }
+
+    public static boolean isMetalFxSpatialAvailable() {
+        return metalFxSpatialAvailable;
     }
 
     public static void apply() {
@@ -105,8 +110,12 @@ public final class AsvoDriverBootstrap {
             if (!setEnv("VK_DRIVER_FILES", icdJson.toString())) {
                 return;
             }
+            if (setEnv("MESA_KK_MFX", "1")) {
+                metalFxSpatialAvailable = true;
+                setEnv("MESA_KK_MFX_LOG", "1");
+            }
             bindLoader(loaderOut.toString());
-            AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.368 Mesa main + 5 MRs) from {} (zero launcher args required)",
+            AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.368 Mesa main + 5 MRs + MetalFX Spatial) from {} (zero launcher args required)",
                     driverDir);
         } catch (IOException e) {
             AsvoMod.LOGGER.warn("[ASVO] Failed to stage bundled KosmicKrisp in {}; falling back to default MoltenVK",

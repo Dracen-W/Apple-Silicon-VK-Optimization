@@ -8,8 +8,10 @@ import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder;
 import io.github.dracenw.asvo.AsvoMod;
 import io.github.dracenw.asvo.config.AsvoConfig;
+import io.github.dracenw.asvo.driver.AsvoDriverBootstrap;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
@@ -30,8 +32,13 @@ public final class AsvoUpscaler {
     private static float compiledSharpness = Float.NaN;
     private static boolean casCompileFailed;
     private static boolean loggedActive;
+    private static volatile VulkanCommandEncoder activeCommandEncoder;
 
     private AsvoUpscaler() {}
+
+    public static void setActiveCommandEncoder(VulkanCommandEncoder encoder) {
+        activeCommandEncoder = encoder;
+    }
 
     public static boolean isScalingActive(int nativeW, int nativeH) {
         return AsvoConfig.isActive()
@@ -52,19 +59,27 @@ public final class AsvoUpscaler {
         if (src == null || dst == null || src.getColorTextureView() == null || dst.getColorTextureView() == null) {
             return;
         }
+        boolean preferMetalFx = "auto".equalsIgnoreCase(AsvoConfig.upscalerMode)
+                || "metalfx".equalsIgnoreCase(AsvoConfig.upscalerMode);
+        if (preferMetalFx
+                && AsvoDriverBootstrap.isMetalFxSpatialAvailable()
+                && src.getColorTexture() != null
+                && dst.getColorTexture() != null
+                && activeCommandEncoder instanceof AsvoMetalFxEncoder metalFx
+                && metalFx.asvo$encodeMetalFxSpatial(
+                        src.getColorTexture(), dst.getColorTexture(),
+                        src.width, src.height, dst.width, dst.height)) {
+            logUpscalerActive(src, dst, "metalfx-spatial");
+            return;
+        }
         CompiledRenderPipeline compiled = selectPipeline();
         if (compiled == null) {
             return;
         }
-        if (!loggedActive) {
-            loggedActive = true;
-            long savedPct = Math.round((1.0 - ((double) src.width * src.height) / ((double) dst.width * dst.height)) * 100.0);
-            AsvoMod.LOGGER.info(
-                    "[ASVO] 3D Spatial Upscaler active: {}x{} -> {}x{} (scale={}, pixels=-{}%, mode={})",
-                    src.width, src.height, dst.width, dst.height,
-                    AsvoConfig.renderScale, savedPct,
-                    casCompileFailed ? "linear-fallback" : AsvoConfig.upscalerMode);
-        }
+        String fallbackMode = casCompileFailed
+                ? "linear-fallback"
+                : (preferMetalFx ? "cas-fallback" : AsvoConfig.upscalerMode);
+        logUpscalerActive(src, dst, fallbackMode);
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 PASS_LABEL, dst.getColorTextureView(), Optional.empty(), null, OptionalDouble.empty())) {
             pass.setPipeline(compiled);
@@ -75,6 +90,18 @@ public final class AsvoUpscaler {
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
             pass.draw(3, 1, 0, 0);
         }
+    }
+
+    private static void logUpscalerActive(RenderTarget src, RenderTarget dst, String mode) {
+        if (loggedActive) {
+            return;
+        }
+        loggedActive = true;
+        long savedPct = Math.round((1.0 - ((double) src.width * src.height) / ((double) dst.width * dst.height)) * 100.0);
+        AsvoMod.LOGGER.info(
+                "[ASVO] 3D Spatial Upscaler active: {}x{} -> {}x{} (scale={}, pixels=-{}%, mode={})",
+                src.width, src.height, dst.width, dst.height,
+                AsvoConfig.renderScale, savedPct, mode);
     }
 
     private static CompiledRenderPipeline selectPipeline() {

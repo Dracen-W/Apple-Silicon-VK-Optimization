@@ -1,0 +1,650 @@
+From 6207938d45f45506099590de6c9eadf0d6e4930e Mon Sep 17 00:00:00 2001
+From: ASVO <asvo@local>
+Date: Mon, 7 Dec 2026 08:05:21 +0800
+Subject: [PATCH] kk: add opt-in MetalFX Spatial (MTL4FXSpatialScaler)
+ upscaling command
+
+Adapted from Sercan Firat's Mesa Draft MR !46529 ("kk: Add opt-in MetalFX
+temporal upscaling command", commit c68f57f5364b7fccca8a9de3ffc6cf6010197c97).
+Stripped temporal-only inputs (depth, motion, jitter, pre-exposure) to expose
+MTLFXSpatialScalerDescriptor / MTL4FXSpatialScaler under sentinel layout
+KK_MFX_SPATIAL_LAYOUT (0x4153564F4D465853) when MESA_KK_MFX=1 is set.
+
+Based-on-Upstream-MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529
+Upstream-Commit: c68f57f5364b7fccca8a9de3ffc6cf6010197c97
+Upstream-Author: Sercan Firat (@nivogli)
+License: MIT (Mesa 3D)
+---
+ src/kosmickrisp/bridge/meson.build         |   3 +
+ src/kosmickrisp/bridge/mtl_metalfx.h       |  38 ++++
+ src/kosmickrisp/bridge/mtl_metalfx.m       | 236 +++++++++++++++++++++
+ src/kosmickrisp/bridge/stubs/mtl_metalfx.c |  24 +++
+ src/kosmickrisp/vulkan/kk_cmd_metalfx.c    | 191 +++++++++++++++++
+ src/kosmickrisp/vulkan/kk_device.c         |   4 +
+ src/kosmickrisp/vulkan/kk_device.h         |  16 ++
+ src/kosmickrisp/vulkan/meson.build         |   1 +
+ 8 files changed, 513 insertions(+)
+ create mode 100644 src/kosmickrisp/bridge/mtl_metalfx.h
+ create mode 100644 src/kosmickrisp/bridge/mtl_metalfx.m
+ create mode 100644 src/kosmickrisp/bridge/stubs/mtl_metalfx.c
+ create mode 100644 src/kosmickrisp/vulkan/kk_cmd_metalfx.c
+
+diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
+index 7241ac8..782df28 100644
+--- a/src/kosmickrisp/bridge/meson.build
++++ b/src/kosmickrisp/bridge/meson.build
+@@ -20,6 +20,7 @@ if host_machine.system() == 'darwin'
+     'mtl_encoder.m',
+     'mtl_heap.m',
+     'mtl_icb.m',
++    'mtl_metalfx.m',
+     'mtl_render_state.m',
+     'mtl_residency_set.m',
+     'mtl_sampler.m',
+@@ -39,6 +40,7 @@ else
+     'stubs/mtl_encoder.c',
+     'stubs/mtl_heap.c',
+     'stubs/mtl_icb.c',
++    'stubs/mtl_metalfx.c',
+     'stubs/mtl_render_state.c',
+     'stubs/mtl_residency_set.c',
+     'stubs/mtl_sampler.c',
+@@ -49,6 +51,7 @@ else
+ endif
+ 
+ mtl_bridge_dependencies = [
++  idep_mesautil,
+   idep_vulkan_lite_runtime_headers,
+   idep_vulkan_util
+ ]
+diff --git a/src/kosmickrisp/bridge/mtl_metalfx.h b/src/kosmickrisp/bridge/mtl_metalfx.h
+new file mode 100644
+index 0000000..5cb10cf
+--- /dev/null
++++ b/src/kosmickrisp/bridge/mtl_metalfx.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright 2026 Sercan Firat, Nivogli
++ * Adapted for MTL4FXSpatialScaler by Apple Silicon VK Optimization (ASVO)
++ * Upstream Reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529
++ *   (commit c68f57f5364b7fccca8a9de3ffc6cf6010197c97, Sercan Firat / @nivogli)
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef MTL_METALFX_H
++#define MTL_METALFX_H 1
++
++#include "mtl_types.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++struct mtl_metalfx_cache;
++
++struct mtl_metalfx_spatial_params {
++   mtl_texture *color;
++   mtl_texture *output;
++   uint32_t content_width, content_height;
++   uint32_t out_width, out_height;
++   uint32_t color_mode;
++};
++
++/* Encodes a MetalFX spatial scale into cmd_buf. *cache holds keyed scalers
++ * (never released during encode, destroyed on device teardown). Returns false
++ * and encodes nothing if MetalFX cannot use these textures. */
++bool mtl_metalfx_spatial_encode(struct mtl_metalfx_cache **cache,
++                                mtl_device *device, mtl_compiler *compiler,
++                                mtl_command_buffer *cmd_buf, mtl_fence *fence,
++                                const struct mtl_metalfx_spatial_params *params,
++                                unsigned encode_number, bool verbose);
++
++void mtl_metalfx_cache_destroy(struct mtl_metalfx_cache **cache);
++
++#endif /* MTL_METALFX_H */
+diff --git a/src/kosmickrisp/bridge/mtl_metalfx.m b/src/kosmickrisp/bridge/mtl_metalfx.m
+new file mode 100644
+index 0000000..551348d
+--- /dev/null
++++ b/src/kosmickrisp/bridge/mtl_metalfx.m
+@@ -0,0 +1,236 @@
++/*
++ * Copyright 2026 Sercan Firat, Nivogli
++ * Adapted for MTL4FXSpatialScaler by Apple Silicon VK Optimization (ASVO)
++ * Upstream Reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529
++ *   (commit c68f57f5364b7fccca8a9de3ffc6cf6010197c97, Sercan Firat / @nivogli)
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "mtl_metalfx.h"
++
++#define MESA_LOG_TAG "kk-metalfx"
++#include "util/log.h"
++
++#include <Metal/MTL4CommandBuffer.h>
++#include <Metal/Metal.h>
++#include <MetalFX/MetalFX.h>
++
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <string.h>
++
++struct mtl_metalfx_key {
++   MTLPixelFormat color_format;
++   MTLPixelFormat output_format;
++   uint32_t input_width;
++   uint32_t input_height;
++   uint32_t output_width;
++   uint32_t output_height;
++   uint32_t color_mode;
++   uint32_t pad;
++};
++
++struct mtl_metalfx_entry {
++   struct mtl_metalfx_key key;
++   id<MTL4FXSpatialScaler> scaler;
++   bool failed;
++};
++
++struct mtl_metalfx_cache {
++   struct mtl_metalfx_entry *entries;
++   size_t count;
++   size_t capacity;
++   uint32_t logged_usage;
++};
++
++/* Loaded on first use, so a driver that never upscales never loads MetalFX. */
++static Class
++metalfx_spatial_descriptor_class(void)
++{
++   static Class cls;
++   static dispatch_once_t once;
++   dispatch_once(&once, ^{
++      dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY);
++      cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
++      if (!cls)
++         mesa_loge("MetalFX framework/MTLFXSpatialScalerDescriptor unavailable, no scaling");
++   });
++   return cls;
++}
++
++static bool
++metalfx_usage_ok(struct mtl_metalfx_cache *c, unsigned role_bit, const char *name,
++                 id<MTLTexture> tex, MTLTextureUsage need)
++{
++   if ((tex.usage & need) == need)
++      return true;
++   if (!(c->logged_usage & (1u << role_bit))) {
++      c->logged_usage |= (1u << role_bit);
++      mesa_logw("%s usage 0x%lx lacks required 0x%lx, skipping MetalFX", name,
++                (unsigned long)tex.usage, (unsigned long)need);
++   }
++   return false;
++}
++
++static struct mtl_metalfx_entry *
++cache_find(struct mtl_metalfx_cache *c, const struct mtl_metalfx_key *key)
++{
++   for (size_t i = 0; i < c->count; i++) {
++      if (memcmp(&c->entries[i].key, key, sizeof(*key)) == 0)
++         return &c->entries[i];
++   }
++   return NULL;
++}
++
++static struct mtl_metalfx_entry *
++cache_insert(struct mtl_metalfx_cache *c, const struct mtl_metalfx_key *key,
++             id<MTL4FXSpatialScaler> scaler)
++{
++   if (c->count == c->capacity) {
++      size_t new_cap = c->capacity ? c->capacity * 2 : 4;
++      struct mtl_metalfx_entry *new_entries =
++         realloc(c->entries, new_cap * sizeof(*new_entries));
++      if (!new_entries)
++         return NULL;
++      c->entries = new_entries;
++      c->capacity = new_cap;
++   }
++   struct mtl_metalfx_entry *e = &c->entries[c->count++];
++   e->key = *key;
++   e->scaler = scaler;
++   e->failed = (scaler == nil);
++   return e;
++}
++
++static MTLFXSpatialScalerColorProcessingMode
++to_color_processing_mode(uint32_t mode)
++{
++   switch (mode) {
++   case 1:
++      return MTLFXSpatialScalerColorProcessingModeLinear;
++   case 2:
++      return MTLFXSpatialScalerColorProcessingModeHDR;
++   default:
++      return MTLFXSpatialScalerColorProcessingModePerceptual;
++   }
++}
++
++bool
++mtl_metalfx_spatial_encode(struct mtl_metalfx_cache **cache,
++                           mtl_device *device, mtl_compiler *compiler,
++                           mtl_command_buffer *cmd_buf, mtl_fence *fence,
++                           const struct mtl_metalfx_spatial_params *p,
++                           unsigned n, bool verbose)
++{
++   @autoreleasepool {
++      id<MTLDevice> dev = (id<MTLDevice>)device;
++      id<MTLTexture> color = (id<MTLTexture>)p->color;
++      id<MTLTexture> output = (id<MTLTexture>)p->output;
++      Class cls = metalfx_spatial_descriptor_class();
++      if (!cls)
++         return false;
++
++      if (!*cache) {
++         *cache = calloc(1, sizeof(**cache));
++         if (!*cache)
++            return false;
++      }
++      struct mtl_metalfx_cache *c = *cache;
++
++      if ((p->out_width && p->out_width != output.width) ||
++          (p->out_height && p->out_height != output.height)) {
++         mesa_logw_once("requested output %ux%u differs from output texture %lux%lu",
++                        p->out_width, p->out_height,
++                        (unsigned long)output.width, (unsigned long)output.height);
++      }
++
++      struct mtl_metalfx_key key;
++      memset(&key, 0, sizeof(key));
++      key.color_format = color.pixelFormat;
++      key.output_format = output.pixelFormat;
++      key.input_width = (uint32_t)color.width;
++      key.input_height = (uint32_t)color.height;
++      key.output_width = (uint32_t)output.width;
++      key.output_height = (uint32_t)output.height;
++      key.color_mode = p->color_mode;
++
++      struct mtl_metalfx_entry *entry = cache_find(c, &key);
++      if (!entry) {
++         MTLFXSpatialScalerDescriptor *d = [[cls alloc] init];
++         d.colorTextureFormat = key.color_format;
++         d.outputTextureFormat = key.output_format;
++         d.inputWidth = key.input_width;
++         d.inputHeight = key.input_height;
++         d.outputWidth = key.output_width;
++         d.outputHeight = key.output_height;
++         d.colorProcessingMode = to_color_processing_mode(key.color_mode);
++
++         id<MTL4FXSpatialScaler> created =
++            [d newSpatialScalerWithDevice:dev compiler:(id<MTL4Compiler>)compiler];
++         [d release];
++         entry = cache_insert(c, &key, created);
++         if (!entry) {
++            [created release];
++            return false;
++         }
++         if (created) {
++            mesa_logi("spatial scaler %ux%u fmt %lu -> %ux%u fmt %lu mode %u: created",
++                      key.input_width, key.input_height,
++                      (unsigned long)key.color_format,
++                      key.output_width, key.output_height,
++                      (unsigned long)key.output_format, key.color_mode);
++         } else {
++            mesa_loge("spatial scaler %ux%u fmt %lu -> %ux%u fmt %lu mode %u: FAILED",
++                      key.input_width, key.input_height,
++                      (unsigned long)key.color_format,
++                      key.output_width, key.output_height,
++                      (unsigned long)key.output_format, key.color_mode);
++         }
++      }
++
++      if (entry->failed || !entry->scaler)
++         return false;
++
++      id<MTL4FXSpatialScaler> s = entry->scaler;
++      if (!metalfx_usage_ok(c, 0, "color", color, s.colorTextureUsage) ||
++          !metalfx_usage_ok(c, 1, "output", output, s.outputTextureUsage)) {
++         return false;
++      }
++
++      uint32_t content_w = p->content_width ? p->content_width : key.input_width;
++      uint32_t content_h = p->content_height ? p->content_height : key.input_height;
++      if (content_w > key.input_width) content_w = key.input_width;
++      if (content_h > key.input_height) content_h = key.input_height;
++
++      if (verbose && (n <= 3 || n % 600 == 0)) {
++         mesa_logi("spatial #%u content %ux%u -> %ux%u",
++                   n, content_w, content_h, key.output_width, key.output_height);
++      }
++
++      s.colorTexture = color;
++      s.outputTexture = output;
++      s.inputContentWidth = content_w;
++      s.inputContentHeight = content_h;
++      s.fence = (id<MTLFence>)fence;
++      [s encodeToCommandBuffer:(id<MTL4CommandBuffer>)cmd_buf];
++      s.colorTexture = nil;
++      s.outputTexture = nil;
++      return true;
++   }
++}
++
++void
++mtl_metalfx_cache_destroy(struct mtl_metalfx_cache **cache)
++{
++   if (!cache || !*cache)
++      return;
++   @autoreleasepool {
++      struct mtl_metalfx_cache *c = *cache;
++      for (size_t i = 0; i < c->count; i++) {
++         [c->entries[i].scaler release];
++      }
++      free(c->entries);
++      free(c);
++      *cache = NULL;
++   }
++}
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_metalfx.c b/src/kosmickrisp/bridge/stubs/mtl_metalfx.c
+new file mode 100644
+index 0000000..aa2afbc
+--- /dev/null
++++ b/src/kosmickrisp/bridge/stubs/mtl_metalfx.c
+@@ -0,0 +1,24 @@
++/*
++ * Copyright 2026 Sercan Firat, Nivogli
++ * Adapted for MTL4FXSpatialScaler by Apple Silicon VK Optimization (ASVO)
++ * Upstream Reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529
++ *   (commit c68f57f5364b7fccca8a9de3ffc6cf6010197c97, Sercan Firat / @nivogli)
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "mtl_metalfx.h"
++
++bool
++mtl_metalfx_spatial_encode(struct mtl_metalfx_cache **cache,
++                           mtl_device *device, mtl_compiler *compiler,
++                           mtl_command_buffer *cmd_buf, mtl_fence *fence,
++                           const struct mtl_metalfx_spatial_params *params,
++                           unsigned encode_number, bool verbose)
++{
++   return false;
++}
++
++void
++mtl_metalfx_cache_destroy(struct mtl_metalfx_cache **cache)
++{
++}
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_metalfx.c b/src/kosmickrisp/vulkan/kk_cmd_metalfx.c
+new file mode 100644
+index 0000000..7f10884
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_cmd_metalfx.c
+@@ -0,0 +1,191 @@
++/*
++ * Copyright 2026 Sercan Firat, Nivogli
++ * Adapted for MTL4FXSpatialScaler by Apple Silicon VK Optimization (ASVO)
++ * Upstream Reference: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/46529
++ *   (commit c68f57f5364b7fccca8a9de3ffc6cf6010197c97, Sercan Firat / @nivogli)
++ * SPDX-License-Identifier: MIT
++ */
++
++/* MetalFX Spatial upscaling for Apple Silicon KosmicKrisp (ASVO).
++ * Intercepts vkCmdPushConstants / vkCmdPushConstants2KHR when layout equals
++ * KK_MFX_SPATIAL_LAYOUT and MESA_KK_MFX=1 is set, encoding MTL4FXSpatialScaler
++ * inline on the active Metal4 command buffer bracketed by Metal fences. */
++
++#include "kk_cmd_buffer.h"
++#include "kk_device.h"
++#include "kk_image.h"
++
++#include "kosmickrisp/bridge/mtl_bridge.h"
++#include "kosmickrisp/bridge/mtl_metalfx.h"
++#include "kosmickrisp/bridge/mtl_sync.h"
++
++#undef MESA_LOG_TAG
++#define MESA_LOG_TAG "kk-metalfx"
++#include "util/log.h"
++#include "util/macros.h"
++#include "util/u_atomic.h"
++#include "util/u_debug.h"
++
++#define KK_MFX_SPATIAL_LAYOUT 0x4153564F4D465853ull /* "ASVOMFXS" */
++#define KK_MFX_SPATIAL_MAGIC  0x5358464Du           /* "MFXS" */
++
++struct kk_mfx_spatial_info {
++   uint32_t magic;
++   uint32_t size;
++   uint64_t color;
++   uint64_t output;
++   uint32_t in_width;
++   uint32_t in_height;
++   uint32_t out_width;
++   uint32_t out_height;
++   uint32_t color_mode;
++   uint32_t reserved;
++};
++
++static_assert(sizeof(struct kk_mfx_spatial_info) == 48,
++              "kk_mfx_spatial_info must be 48 bytes");
++
++static struct kk_image *
++kk_mfx_image(uint64_t handle)
++{
++   struct kk_image *image = kk_image_from_handle((VkImage)(uintptr_t)handle);
++   return image && image->plane_count == 1 && image->planes[0].mtl_handle
++             ? image
++             : NULL;
++}
++
++static uint32_t
++kk_mfx_content(uint32_t requested, uint32_t full)
++{
++   return requested && requested < full ? requested : full;
++}
++
++static bool
++kk_cmd_metalfx_intercept(struct kk_cmd_buffer *cmd,
++                         const VkPushConstantsInfoKHR *push)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   if (likely(!dev->mfx.enabled))
++      return false;
++
++   const struct kk_mfx_spatial_info *info = push->pValues;
++   if ((uint64_t)(uintptr_t)push->layout != KK_MFX_SPATIAL_LAYOUT ||
++       push->size != sizeof(*info) || !info || info->magic != KK_MFX_SPATIAL_MAGIC)
++      return false;
++
++   if (cmd->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY) {
++      mesa_logw_once("secondary command buffer, no spatial scaling");
++      return true;
++   }
++
++   struct kk_image *color = kk_mfx_image(info->color);
++   struct kk_image *output = kk_mfx_image(info->output);
++   if (!color || !output) {
++      mesa_logw_once("missing image, no spatial scaling");
++      return true;
++   }
++
++   simple_mtx_lock(&dev->mfx.lock);
++   if (!dev->mfx.fence)
++      dev->mfx.fence = mtl_new_fence(dev->mtl_handle);
++   const unsigned n = ++dev->mfx.encodes;
++
++   struct kk_ptr pre_scratch = kk_pool_alloc(cmd, 4, 4);
++   if (pre_scratch.gpu)
++      kk_cmd_write(cmd, (struct libkk_imm_write){pre_scratch.gpu, 0});
++   mtl_update_fence(cs_get_compute(cmd), dev->mfx.fence, MTL_STAGE_ALL);
++   cs_end(cmd);
++
++   const struct mtl_metalfx_spatial_params params = {
++      .color = color->planes[0].mtl_handle,
++      .output = output->planes[0].mtl_handle,
++      .content_width = kk_mfx_content(info->in_width, color->vk.extent.width),
++      .content_height = kk_mfx_content(info->in_height, color->vk.extent.height),
++      .out_width = info->out_width,
++      .out_height = info->out_height,
++      .color_mode = info->color_mode,
++   };
++   const bool encoded = mtl_metalfx_spatial_encode(
++      &dev->mfx.cache, dev->mtl_handle, dev->mtl_compiler_handle,
++      cmd->metal.cmd_buf, dev->mfx.fence, &params, n, dev->mfx.log);
++   simple_mtx_unlock(&dev->mfx.lock);
++
++   if (encoded) {
++      mtl_wait_for_fence(cs_get_compute(cmd), dev->mfx.fence, MTL_STAGE_ALL);
++      struct kk_ptr post_scratch = kk_pool_alloc(cmd, 4, 4);
++      if (post_scratch.gpu)
++         kk_cmd_write(cmd, (struct libkk_imm_write){post_scratch.gpu, 0});
++      cs_end(cmd);
++   }
++   return true;
++}
++
++static VKAPI_ATTR void VKAPI_CALL
++kk_mfx_CmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout layout,
++                        VkShaderStageFlags stageFlags, uint32_t offset,
++                        uint32_t size, const void *pValues)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   p_atomic_inc(&dev->mfx.push_v1_calls);
++   if ((uint64_t)(uintptr_t)layout == KK_MFX_SPATIAL_LAYOUT) {
++      const VkPushConstantsInfoKHR info = {
++         .sType = VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO_KHR,
++         .layout = layout,
++         .stageFlags = stageFlags,
++         .offset = offset,
++         .size = size,
++         .pValues = pValues,
++      };
++      if (kk_cmd_metalfx_intercept(cmd, &info))
++         return;
++   }
++   dev->mfx.next_push_constants(commandBuffer, layout, stageFlags, offset, size,
++                                pValues);
++}
++
++static VKAPI_ATTR void VKAPI_CALL
++kk_mfx_CmdPushConstants2KHR(VkCommandBuffer commandBuffer,
++                            const VkPushConstantsInfoKHR *pPushConstantsInfo)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   p_atomic_inc(&dev->mfx.push_v2_calls);
++   if (pPushConstantsInfo &&
++       (uint64_t)(uintptr_t)pPushConstantsInfo->layout == KK_MFX_SPATIAL_LAYOUT &&
++       kk_cmd_metalfx_intercept(cmd, pPushConstantsInfo))
++      return;
++   dev->mfx.next_push_constants2(commandBuffer, pPushConstantsInfo);
++}
++
++void
++kk_device_metalfx_init(struct kk_device *dev)
++{
++   dev->mfx.enabled = debug_get_bool_option("MESA_KK_MFX", false);
++   dev->mfx.log = debug_get_bool_option("MESA_KK_MFX_LOG", false);
++   simple_mtx_init(&dev->mfx.lock, mtx_plain);
++   if (dev->mfx.enabled) {
++      dev->mfx.next_push_constants = dev->exposed_dispatch_table.CmdPushConstants;
++      dev->exposed_dispatch_table.CmdPushConstants = kk_mfx_CmdPushConstants;
++      dev->mfx.next_push_constants2 =
++         dev->exposed_dispatch_table.CmdPushConstants2KHR;
++      dev->exposed_dispatch_table.CmdPushConstants2KHR =
++         kk_mfx_CmdPushConstants2KHR;
++   }
++}
++
++void
++kk_device_metalfx_finish(struct kk_device *dev)
++{
++   if (dev->mfx.log) {
++      mesa_logi("device finish: encodes=%u push_v1_calls=%" PRIu64
++                " push_v2_calls=%" PRIu64,
++                dev->mfx.encodes,
++                (uint64_t)p_atomic_read(&dev->mfx.push_v1_calls),
++                (uint64_t)p_atomic_read(&dev->mfx.push_v2_calls));
++   }
++   mtl_metalfx_cache_destroy(&dev->mfx.cache);
++   if (dev->mfx.fence)
++      mtl_release(dev->mfx.fence);
++   simple_mtx_destroy(&dev->mfx.lock);
++}
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 356c748..6129b3e 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -331,6 +331,8 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (result != VK_SUCCESS)
+       goto fail_sampler_heap;
+ 
++   kk_device_metalfx_init(dev);
++
+    if (pdev->settings.gpu_capture_immediately) {
+       mtl_start_gpu_capture(dev->mtl_handle, pdev->settings.gpu_capture_dir);
+       dev->gpu_capture_active = true;
+@@ -392,6 +394,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       dev->has_queue = false;
+    }
+ 
++   kk_device_metalfx_finish(dev);
++
+    /* Release the residency set last once all BOs are released. */
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index aa5f508..17676a5 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -26,6 +26,7 @@
+ 
+ struct kk_bo;
+ struct kk_physical_device;
++struct mtl_metalfx_cache;
+ struct vk_pipeline_cache;
+ 
+ struct kk_residency_set {
+@@ -114,6 +115,19 @@ struct kk_device {
+       bool enabled;
+       mtl_render_pipeline_state *gen_vs;
+    } icb;
++
++   struct {
++      bool enabled;
++      bool log;
++      simple_mtx_t lock;
++      struct mtl_metalfx_cache *cache;
++      mtl_fence *fence;
++      unsigned encodes;
++      uint64_t push_v1_calls;
++      uint64_t push_v2_calls;
++      PFN_vkCmdPushConstants next_push_constants;
++      PFN_vkCmdPushConstants2KHR next_push_constants2;
++   } mfx;
+ };
+ 
+ /* Arguments of the ICB generator.  The layout must match
+@@ -155,6 +169,8 @@ VkResult kk_device_init_meta(struct kk_device *dev);
+ void kk_device_finish_meta(struct kk_device *dev);
+ VkResult kk_device_init_lib(struct kk_device *dev);
+ void kk_device_finish_lib(struct kk_device *dev);
++void kk_device_metalfx_init(struct kk_device *dev);
++void kk_device_metalfx_finish(struct kk_device *dev);
+ void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);
+ void kk_device_remove_heap_from_residency_set(struct kk_device *dev,
+                                               mtl_heap *heap);
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 6f848f9..cbce996 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -63,6 +63,7 @@ kk_files = files(
+   'kk_cmd_dispatch.c',
+   'kk_cmd_draw.c',
+   'kk_cmd_meta.c',
++  'kk_cmd_metalfx.c',
+   'kk_cmd_pool.h',
+   'kk_cmd_pool.c',
+   'kk_debug.h',
+-- 
+2.54.0 (Apple Git-157)
+

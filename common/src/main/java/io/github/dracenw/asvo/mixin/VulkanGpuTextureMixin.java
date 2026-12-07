@@ -2,17 +2,41 @@ package io.github.dracenw.asvo.mixin;
 
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.backend.vulkan.VulkanConst;
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import io.github.dracenw.asvo.config.AsvoConfig;
+import io.github.dracenw.asvo.driver.AsvoDriverBootstrap;
 import io.github.dracenw.asvo.tbdr.AsvoTbdrStats;
+import org.lwjgl.vulkan.VK10;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = VulkanGpuTexture.class, remap = false)
 public class VulkanGpuTextureMixin {
+    @Redirect(
+            method = "<init>",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanConst;textureUsageToVk(ILcom/mojang/renderpearl/api/GpuFormat;)I"
+            )
+    )
+    private int asvo$enableStorageForMetalFx(int usage, GpuFormat format) {
+        int vkUsage = VulkanConst.textureUsageToVk(usage, format);
+        // MetalFX Spatial requires output textures to allow shader write access.
+        if (AsvoConfig.isActive()
+                && AsvoDriverBootstrap.isMetalFxSpatialAvailable()
+                && format != null
+                && format.hasColorAspect()
+                && (usage & 15) == 15) {
+            vkUsage |= VK10.VK_IMAGE_USAGE_STORAGE_BIT;
+        }
+        return vkUsage;
+    }
+
     @Inject(method = "<init>", at = @At("RETURN"))
     private void asvo$auditPureAttachmentUsage(
             VulkanDevice device,
