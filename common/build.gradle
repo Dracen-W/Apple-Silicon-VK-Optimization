@@ -23,15 +23,43 @@ neoForge {
     version = project.neoforge_version
 }
 
+configurations {
+    sodiumModJar
+}
+
+def sodiumApiJar = rootProject.file('cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar')
+def forceCiSodium = providers.gradleProperty('asvo.forceCiSodium').orNull == 'true'
+def extractSodiumApiDir = layout.buildDirectory.dir('sodium-api')
+
+def extractSodiumApi = tasks.register('extractSodiumApi', Sync) {
+    onlyIf { forceCiSodium || !sodiumApiJar.exists() }
+    from({
+        configurations.sodiumModJar.collect { zipTree(it) }
+    }) {
+        include 'META-INF/jarjar/*.jar'
+        includeEmptyDirs = false
+        eachFile { fcd ->
+            fcd.path = fcd.name
+        }
+    }
+    into extractSodiumApiDir
+}
+
 dependencies {
     compileOnly 'org.spongepowered:mixin:0.8.7'
     compileOnly 'org.ow2.asm:asm-tree:9.7.1'
-    def sodiumApiJar = rootProject.file('cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar')
-    if (sodiumApiJar.exists()) {
+    if (!forceCiSodium && sodiumApiJar.exists()) {
         compileOnly files(sodiumApiJar)
     } else {
-        compileOnly('maven.modrinth:sodium:mc26.3-0.9.4-beta.2-neoforge') {
+        sodiumModJar('maven.modrinth:sodium:mc26.3-0.9.4-beta.2-neoforge') {
             transitive = false
+        }
+        configurations.compileOnly.extendsFrom(configurations.sodiumModJar)
+        compileOnly fileTree(extractSodiumApiDir) {
+            builtBy extractSodiumApi
+        }
+        tasks.named('compileJava').configure {
+            dependsOn extractSodiumApi
         }
     }
 }
