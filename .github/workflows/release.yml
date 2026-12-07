@@ -16,6 +16,20 @@ on:
         type: boolean
         required: false
         default: false
+      publish_modrinth:
+        description: 'Also publish Fabric & NeoForge JARs to Modrinth (manual opt-in)'
+        type: boolean
+        required: false
+        default: false
+      modrinth_channel:
+        description: 'Modrinth release channel when publish_modrinth is enabled'
+        type: choice
+        options:
+          - release
+          - beta
+          - alpha
+        required: false
+        default: release
 
 permissions:
   contents: write
@@ -25,8 +39,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            git clone --depth=1 "${repo_url}" .
+            git fetch --depth=1 origin "${GITHUB_REF}"
+            git checkout FETCH_HEAD
+          else
+            git clone --depth=1 --branch "${GITHUB_REF_NAME}" "${repo_url}" .
+          fi
 
       - name: Read version metadata from gradle.properties
         id: meta
@@ -113,3 +139,69 @@ jobs:
           name: ASVO v${{ steps.meta.outputs.mod_version }} (MC ${{ steps.meta.outputs.mc_version }})
           generate_release_notes: true
           files: release-artifacts/*
+
+      - name: Publish to Modrinth (Manual Opt-In)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_modrinth == true
+        shell: bash
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          MODRINTH_PROJECT_ID: ${{ vars.MODRINTH_PROJECT_ID }}
+          MOD_ID: ${{ steps.meta.outputs.mod_id }}
+          MOD_VERSION: ${{ steps.meta.outputs.mod_version }}
+          MC_VERSION: ${{ steps.meta.outputs.mc_version }}
+          MODRINTH_CHANNEL: ${{ inputs.modrinth_channel }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MODRINTH_TOKEN}" ]]; then
+            echo "Error: secrets.MODRINTH_TOKEN is not set. Add it in GitHub Repo Settings -> Secrets and variables -> Actions -> Secrets." >&2
+            exit 1
+          fi
+          if [[ -z "${MODRINTH_PROJECT_ID}" ]]; then
+            echo "Error: vars.MODRINTH_PROJECT_ID is not set. Add your Modrinth Project ID/slug in GitHub Repo Settings -> Secrets and variables -> Actions -> Variables." >&2
+            exit 1
+          fi
+          publish_loader() {
+            local loader="$1"
+            local loader_cap="$2"
+            local jar="release-artifacts/${MOD_ID}-${loader}-${MC_VERSION}-${MOD_VERSION}.jar"
+            LOADER="${loader}" LOADER_CAP="${loader_cap}" python3 - <<'PY' > /tmp/mr_data.json
+          import json, os
+          loader = os.environ["LOADER"]
+          deps = [
+              {"project_id": "AANobbMI", "dependency_type": "required"},  # Sodium
+              {"project_id": "YL57xq9U", "dependency_type": "required"},  # Iris
+          ]
+          if loader == "fabric":
+              deps.append({"project_id": "P7dR8mSH", "dependency_type": "required"})  # Fabric API
+          payload = {
+              "name": f"ASVO {os.environ['MOD_VERSION']} ({os.environ['LOADER_CAP']} {os.environ['MC_VERSION']})",
+              "version_number": f"{os.environ['MOD_VERSION']}+mc{os.environ['MC_VERSION']}-{loader}",
+              "changelog": f"ASVO v{os.environ['MOD_VERSION']} for Minecraft {os.environ['MC_VERSION']} ({os.environ['LOADER_CAP']}). See https://github.com/{os.environ['GITHUB_REPO']}/releases/tag/v{os.environ['MOD_VERSION']}",
+              "dependencies": deps,
+              "game_versions": [os.environ["MC_VERSION"]],
+              "version_type": os.environ["MODRINTH_CHANNEL"],
+              "loaders": [loader],
+              "featured": True,
+              "project_id": os.environ["MODRINTH_PROJECT_ID"],
+              "file_parts": ["file"],
+              "primary_file": "file",
+          }
+          print(json.dumps(payload))
+          PY
+            resp_file="/tmp/mr_resp_${loader}.json"
+            status=$(curl -sS -o "${resp_file}" -w "%{http_code}" \
+              -X POST "https://api.modrinth.com/v2/version" \
+              -H "Authorization: ${MODRINTH_TOKEN}" \
+              -H "User-Agent: ${GITHUB_REPO}/${MOD_VERSION}" \
+              -F "data=@/tmp/mr_data.json;type=application/json" \
+              -F "file=@${jar}")
+            cat "${resp_file}"
+            echo ""
+            if [[ "${status}" -lt 200 || "${status}" -ge 300 ]]; then
+              echo "Modrinth upload failed for ${loader} (HTTP ${status})" >&2
+              exit 1
+            fi
+          }
+          publish_loader fabric Fabric
+          publish_loader neoforge NeoForge
