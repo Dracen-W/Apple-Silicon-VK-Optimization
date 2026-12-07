@@ -26,6 +26,8 @@ public final class SpirvFp16RewriterTest {
         testZeroAnnotationPreamble();
         testCoalescedSwizzleExtractConstructAndBlockCache();
         testNativeFp16ConstantsAndIslandProfitability();
+        testDotSelectAndTranscendentalsFp16();
+        testPowSmoothStepStepFSignAndCopyObject();
         testMalformedInputsFailClosed();
         System.out.println("ALL SPIR-V FP16 TORTURE TESTS PASSED WITH spirv-val & spirv-cross VERIFICATION!");
     }
@@ -527,6 +529,154 @@ public final class SpirvFp16RewriterTest {
         // Only 2 FConverts (v0 -> half, v4 -> float); constants use zero FConverts.
         int fconvCount = dis.split("= OpFConvert ").length - 1;
         assertTrue(fconvCount == 2, "Expected exactly 2 OpFConvert instructions (got " + fconvCount + "):\n" + dis);
+    }
+
+    private static void testDotSelectAndTranscendentalsFp16() throws Exception {
+        String asm = """
+                OpCapability Shader
+                %ext = OpExtInstImport "GLSL.std.450"
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %in_col %cond_in %in_norm %mat_ubo %out_col
+                OpExecutionMode %main OriginUpperLeft
+                OpName %safe_dot "safe_dot"
+                OpName %tainted_dot "tainted_dot"
+                OpName %sel_res "sel_res"
+                OpDecorate %in_col Location 0
+                OpDecorate %cond_in Location 1
+                OpDecorate %cond_in Flat
+                OpDecorate %in_norm Location 2
+                OpDecorate %out_col Location 0
+                OpDecorate %mat_ubo DescriptorSet 0
+                OpDecorate %mat_ubo Binding 0
+                OpMemberDecorate %mat_struct 0 Offset 0
+                OpMemberDecorate %mat_struct 0 ColMajor
+                OpMemberDecorate %mat_struct 0 MatrixStride 16
+                OpDecorate %mat_struct Block
+                %void = OpTypeVoid
+                %bool = OpTypeBool
+                %int = OpTypeInt 32 1
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v4f = OpTypeVector %f32 4
+                %m4f = OpTypeMatrix %v4f 4
+                %mat_struct = OpTypeStruct %m4f
+                %p_in_v4 = OpTypePointer Input %v4f
+                %p_in_int = OpTypePointer Input %int
+                %p_out_v4 = OpTypePointer Output %v4f
+                %p_ubo = OpTypePointer Uniform %mat_struct
+                %p_m4 = OpTypePointer Uniform %m4f
+                %in_col = OpVariable %p_in_v4 Input
+                %cond_in = OpVariable %p_in_int Input
+                %in_norm = OpVariable %p_in_v4 Input
+                %out_col = OpVariable %p_out_v4 Output
+                %mat_ubo = OpVariable %p_ubo Uniform
+                %c_0 = OpConstant %int 0
+                %c_half = OpConstant %f32 0.5
+                %c_v4_light = OpConstantComposite %v4f %c_half %c_half %c_half %c_half
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %col = OpLoad %v4f %in_col
+                %norm = OpLoad %v4f %in_norm
+                %flag_i = OpLoad %int %cond_in
+                %cond = OpSGreaterThan %bool %flag_i %c_0
+                %p_m = OpAccessChain %p_m4 %mat_ubo %c_0
+                %mat = OpLoad %m4f %p_m
+                %mat_vec = OpMatrixTimesVector %v4f %mat %col
+                %tainted_dot = OpDot %f32 %mat_vec %c_v4_light
+                %safe_dot = OpDot %f32 %norm %c_v4_light
+                %sq = OpExtInst %f32 %ext Sqrt %safe_dot
+                %cs = OpExtInst %f32 %ext Cos %sq
+                %sn = OpExtInst %f32 %ext Sin %cs
+                %ex = OpExtInst %f32 %ext Exp2 %safe_dot
+                %sel_res = OpSelect %f32 %cond %sn %c_half
+                %fin = OpVectorTimesScalar %v4f %c_v4_light %sel_res
+                %fin_ex = OpVectorTimesScalar %v4f %fin %ex
+                %fin2 = OpVectorTimesScalar %v4f %fin_ex %tainted_dot
+                OpStore %out_col %fin2
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        byte[] fp16 = SpirvFp16Rewriter.rewrite(raw, true);
+        assertTrue(fp16 != raw, "Expected dot/select/transcendental rewrite");
+        String dis16 = validateAndDisassemble(fp16, true);
+        assertTrue(dis16.contains("OpDot %half"), "Untainted OpDot should promote to half:\n" + dis16);
+        assertTrue(dis16.contains("Sqrt "), "Sqrt should be in half chain");
+        assertTrue(dis16.contains("Cos "), "Cos should be in half chain");
+        assertTrue(dis16.contains("Sin "), "Sin should be in half chain");
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %float ") && l.contains(" Exp2 ")),
+                "Exp2 must stay float to avoid HDR bloom overflow:\n" + dis16);
+        assertTrue(dis16.contains("OpSelect %half"), "OpSelect should promote to half:\n" + dis16);
+        assertTrue(dis16.contains("OpDot %float"), "Tainted OpDot on MatrixTimesVector must stay float:\n" + dis16);
+
+        byte[] relaxed = SpirvFp16Rewriter.rewrite(raw, false);
+        String disRel = validateAndDisassemble(relaxed, false);
+        assertTrue(disRel.contains("OpDecorate %safe_dot RelaxedPrecision"), "safe_dot should get RelaxedPrecision");
+        assertTrue(disRel.contains("OpDecorate %sel_res RelaxedPrecision"), "sel_res should get RelaxedPrecision");
+        assertFalse(disRel.contains("OpDecorate %tainted_dot RelaxedPrecision"), "tainted_dot must stay FP32");
+    }
+
+    private static void testPowSmoothStepStepFSignAndCopyObject() throws Exception {
+        String asm = """
+                OpCapability Shader
+                %ext = OpExtInstImport "GLSL.std.450"
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %gl_FragCoord %in_col %out_col
+                OpExecutionMode %main OriginUpperLeft
+                OpName %safe_smooth "safe_smooth"
+                OpName %tainted_smooth "tainted_smooth"
+                OpName %safe_pow "safe_pow"
+                OpDecorate %gl_FragCoord BuiltIn FragCoord
+                OpDecorate %in_col Location 0
+                OpDecorate %out_col Location 0
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v4f = OpTypeVector %f32 4
+                %p_in_v4 = OpTypePointer Input %v4f
+                %p_out_v4 = OpTypePointer Output %v4f
+                %gl_FragCoord = OpVariable %p_in_v4 Input
+                %in_col = OpVariable %p_in_v4 Input
+                %out_col = OpVariable %p_out_v4 Output
+                %c_0 = OpConstant %f32 0.0
+                %c_half = OpConstant %f32 0.5
+                %c_one = OpConstant %f32 1.0
+                %c_two = OpConstant %f32 2.0
+                %c_v4_0 = OpConstantComposite %v4f %c_0 %c_0 %c_0 %c_0
+                %c_v4_h = OpConstantComposite %v4f %c_half %c_half %c_half %c_half
+                %c_v4_1 = OpConstantComposite %v4f %c_one %c_one %c_one %c_one
+                %c_v4_2 = OpConstantComposite %v4f %c_two %c_two %c_two %c_two
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %frag = OpLoad %v4f %gl_FragCoord
+                %col = OpLoad %v4f %in_col
+                %sgn = OpExtInst %v4f %ext FSign %col
+                %copied = OpCopyObject %v4f %sgn
+                %stp = OpExtInst %v4f %ext Step %c_v4_h %copied
+                %safe_smooth = OpExtInst %v4f %ext SmoothStep %c_v4_0 %c_v4_1 %stp
+                %safe_pow = OpExtInst %v4f %ext Pow %col %c_v4_2
+                %tainted_smooth = OpExtInst %v4f %ext SmoothStep %c_v4_0 %c_v4_1 %frag
+                %t_mix = OpFAdd %v4f %safe_pow %tainted_smooth
+                %out = OpFAdd %v4f %safe_smooth %t_mix
+                OpStore %out_col %out
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] raw = assemble(asm);
+        byte[] fp16 = SpirvFp16Rewriter.rewrite(raw, true);
+        assertTrue(fp16 != raw, "Expected Pow/SmoothStep/Step/FSign/OpCopyObject rewrite");
+        String dis16 = validateAndDisassemble(fp16, true);
+        assertTrue(dis16.contains("OpCopyObject %v4half"), "Expected OpCopyObject promoted to v4half:\n" + dis16);
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %v4half ") && l.contains(" FSign ")),
+                "Expected FSign promoted to v4half:\n" + dis16);
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %v4half ") && l.contains(" Step ")),
+                "Expected Step promoted to v4half:\n" + dis16);
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %v4half ") && l.contains(" SmoothStep ")),
+                "Expected safe SmoothStep promoted to v4half:\n" + dis16);
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %v4float ") && l.contains(" Pow ")),
+                "Expected Pow to stay v4float (HDR protection):\n" + dis16);
+        assertTrue(dis16.lines().anyMatch(l -> l.contains("= OpExtInst %v4float ") && l.contains(" SmoothStep ")),
+                "Expected tainted SmoothStep to stay v4float:\n" + dis16);
     }
 
     private static void testMalformedInputsFailClosed() {

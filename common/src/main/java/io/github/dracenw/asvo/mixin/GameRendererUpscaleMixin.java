@@ -4,6 +4,8 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
+import io.github.dracenw.asvo.config.AsvoConfig;
+import io.github.dracenw.asvo.upscale.AsvoDynamicResolution;
 import io.github.dracenw.asvo.upscale.AsvoUpscaler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.TextureFilteringMethod;
@@ -89,6 +91,9 @@ public class GameRendererUpscaleMixin {
             )
     )
     private void asvo$beginScaledWorld(CallbackInfo ci) {
+        if (AsvoConfig.isActive() && AsvoConfig.dynamicResolution) {
+            AsvoDynamicResolution.onFrameBegin(System.nanoTime());
+        }
         int nativeW = this.mainRenderTarget.width;
         int nativeH = this.mainRenderTarget.height;
         if (!AsvoUpscaler.isScalingActive(nativeW, nativeH)) {

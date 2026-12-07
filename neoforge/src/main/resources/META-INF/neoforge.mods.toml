@@ -7,10 +7,12 @@ issueTrackerURL="https://github.com/Dracen-W/Apple-Silicon-VK-Optimization/issue
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
+logoFile="assets/asvo/icon.png"
+iconFile="assets/asvo/icon.png"
 displayURL="https://github.com/Dracen-W/Apple-Silicon-VK-Optimization"
 authors="Dracen-W"
 description='''
-Apple Silicon Vulkan optimization mod for Minecraft 26.3 (VkPipelineCache, UMA zero-copy, TBDR memoryless).
+Apple Silicon Vulkan optimization mod for Minecraft 26.3 (bundled KosmicKrisp with MetalFX Spatial, SPIR-V FP16 with island pruning, TBDR RenderPass stitching, UMA zero-copy, VkPipelineCache, and Sodium Video Settings integration).
 '''
 
 [[mixins]]
@@ -18,6 +20,14 @@ config="asvo.mixins.json"
 
 [[dependencies.${mod_id}]]
 modId="sodium"
-type="optional"
+type="required"
+versionRange="[0.9.4-beta.2,)"
+ordering="AFTER"
+side="CLIENT"
+
+[[dependencies.${mod_id}]]
+modId="iris"
+type="required"
+versionRange="[1.12.1-snapshot,)"
 ordering="AFTER"
 side="CLIENT"

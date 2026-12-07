@@ -22,6 +22,9 @@ public final class AsvoConfig {
     public static volatile boolean renderPassStitch = true;
     public static volatile boolean fp16Shaders = true;
     public static volatile float renderScale = 0.75f;
+    public static volatile boolean dynamicResolution = true;
+    public static volatile int drsTargetFps = 60;
+    public static volatile float shadowScale = 0.75f;
     public static volatile float casSharpness = 0.65f;
     public static volatile String upscalerMode = "auto";
     public static volatile boolean allowNonAppleSilicon = false;
@@ -53,7 +56,10 @@ public final class AsvoConfig {
         tbdrMemoryless = parseBool(props, "tbdr_memoryless", true);
         renderPassStitch = parseBoolWithSysProp(props, "render_pass_stitch", "asvo.render_pass_stitch", true);
         fp16Shaders = parseBoolWithSysProp(props, "fp16_shaders", "asvo.fp16_shaders", true);
-        renderScale = parseFloat(props, "render_scale", "asvo.render_scale", 0.75f, 0.50f, 1.00f);
+        renderScale = parseFloat(props, "render_scale", "asvo.render_scale", 0.75f, 0.30f, 1.00f);
+        dynamicResolution = parseBoolWithSysProp(props, "dynamic_resolution", "asvo.dynamic_resolution", true);
+        drsTargetFps = parseInt(props, "drs_target_fps", "asvo.drs_target_fps", 60, 30, 120);
+        shadowScale = parseFloat(props, "shadow_scale", "asvo.shadow_scale", 0.75f, 0.50f, 1.00f);
         casSharpness = parseFloat(props, "cas_sharpness", "asvo.cas_sharpness", 0.65f, 0.0f, 1.0f);
         upscalerMode = parseString(props, "upscaler", "asvo.upscaler", "auto");
         allowNonAppleSilicon = parseBool(props, "allow_non_apple_silicon", false);
@@ -63,8 +69,12 @@ public final class AsvoConfig {
         metalHud = parseBoolWithSysProp(props, "metal_hud", "asvo.metal_hud", false);
 
         if (!Files.exists(configPath)) {
-            writeDefaultFile(configPath);
+            writeConfigFile(configPath);
         }
+    }
+
+    public static void save() {
+        writeConfigFile(AsvoPlatform.gameDir().resolve("config").resolve("asvo.properties"));
     }
 
     private static boolean parseBool(Properties props, String key, boolean fallback) {
@@ -100,6 +110,20 @@ public final class AsvoConfig {
         return fallback;
     }
 
+    private static int parseInt(Properties props, String key, String sysProp, int fallback, int min, int max) {
+        String raw = System.getProperty(sysProp);
+        if (raw == null || raw.isBlank()) {
+            raw = props.getProperty(key);
+        }
+        if (raw != null && !raw.isBlank()) {
+            try {
+                return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
+    }
+
     private static String parseString(Properties props, String key, String sysProp, String fallback) {
         String sys = System.getProperty(sysProp);
         if (sys != null && !sys.isBlank()) {
@@ -109,7 +133,7 @@ public final class AsvoConfig {
         return (raw != null && !raw.isBlank()) ? raw.trim() : fallback;
     }
 
-    private static void writeDefaultFile(Path configPath) {
+    private static void writeConfigFile(Path configPath) {
         try {
             Files.createDirectories(configPath.getParent());
             Properties defaults = new Properties();
@@ -120,6 +144,9 @@ public final class AsvoConfig {
             defaults.setProperty("render_pass_stitch", Boolean.toString(renderPassStitch));
             defaults.setProperty("fp16_shaders", Boolean.toString(fp16Shaders));
             defaults.setProperty("render_scale", Float.toString(renderScale));
+            defaults.setProperty("dynamic_resolution", Boolean.toString(dynamicResolution));
+            defaults.setProperty("drs_target_fps", Integer.toString(drsTargetFps));
+            defaults.setProperty("shadow_scale", Float.toString(shadowScale));
             defaults.setProperty("cas_sharpness", Float.toString(casSharpness));
             defaults.setProperty("upscaler", upscalerMode);
             defaults.setProperty("allow_non_apple_silicon", Boolean.toString(allowNonAppleSilicon));

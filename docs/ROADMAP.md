@@ -19,11 +19,11 @@
 
 ## 二、目标平台与兼容策略
 
-| 维度 | 先行验证目标（Phase 1 重点） | 长期兼容目标（正式发布） |
+| 维度 | 当前实测基线（Apple M1 已验证） | 长期兼容目标 |
 | :--- | :--- | :--- |
-| **硬件** | Apple Silicon（M1 / G13 起验证，覆盖 M1–M4） | 全系 Apple Silicon；Intel Mac / Windows / Linux 静默跳过（零侵入） |
-| **系统与驱动** | macOS 26 / 27+ + **KosmicKrisp（Vulkan 1.4 / Metal 4）** | 自动探测驱动：优先命中 KosmicKrisp，旧版 macOS 自动平滑降级至 MoltenVK + UMA 缓冲优化 |
-| **MC 渲染栈** | MC 26.3 原生 `RenderPearl` Vulkan 后端（兼容 Sodium 0.9.4 beta / Iris 1.12.1 snapshot） | 保持对原版 RenderPearl、Sodium、Iris 的非破坏性兼容，所有核心特性均提供独立开关 |
+| **硬件** | **目前仅在 Apple M1**（MacBook Air，macOS 27.2.1）完成实机验证 | 全系 Apple Silicon（M1–M5）；Intel Mac / Windows / Linux 静默跳过（零侵入） |
+| **系统与驱动** | macOS 26 / 27+ + **KosmicKrisp（Vulkan 1.4.368 / Metal 4 + MetalFX Spatial）** | 自动探测驱动：优先命中 KosmicKrisp，旧版 macOS 自动平滑降级至 MoltenVK + UMA 缓冲优化 |
+| **MC 渲染栈** | MC 26.3 + **Sodium `>= 0.9.4-beta.2`** + **Iris `>= 1.12.1-snapshot`**（硬依赖） | **Iris `1.12.3+`** 现已上架 **Modrinth**（亦兼容 `1.12.1-snapshot` `build.6048`） |
 
 ---
 
@@ -73,27 +73,25 @@
    - **内容**：审计 `VulkanRenderPass` / `VulkanCommandEncoder.createRenderPass` 与 `VulkanGpuTexture`，为单 Pass 消费完毕的瞬态深度/中间目标补充 `VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT`、`LAZILY_ALLOCATED` 与正确的 `DONT_CARE` `loadOp/storeOp`（映射 `MTLStorageModeMemoryless`）。
    - **验收**：Xcode GPU Frame Capture 下可见中间附件 Tile Load/Store DRAM 带宽下降。
 
-### Phase 2：进阶优化（依据 Phase 1 实测数据按需立项，必要时引入 `native/` 模块）
-1. **SPIR-V 自动 FP16 降精度（已实现：`OpCapability Float16` / `half` + `RelaxedPrecision` 降级）**：在 `vkCreateShaderModule` 统一入口（覆盖 RenderPearl 与 Iris）针对安全算术及胶水指令链降为原生 `half`，同时经由精确污点传播保护坐标、矩阵、`BuiltIn`、导数、分母与 `NoContraction`。
-2. **GPU→CPU 遮挡位图零拷贝回读**：借助 UMA 零拷贝读回上一帧粗粒度遮挡结果，辅助 CPU 跳过被完全遮挡区块的实体与方块实体提交。
-3. **3D 场景内部分辨率缩放 + 内联 Vulkan CAS 空间超分（Phase 2.3 已实现）**：
-   - 经 `vulkaninfo` 实机探测，当前捆绑版 KosmicKrisp `1.4.363` 已暴露 `VK_EXT_external_memory_metal`、`VK_KHR_external_semaphore` 等扩展，但暂未暴露 `VK_EXT_metal_objects`（无法直接以零拷贝 `MTLSharedEvent` 与外挂 `MetalFX` 队列低延迟同步）；为避免引入每帧 Vulkan ↔ Metal 队列排空等待，Phase 2.3 采用**零同步、纯 Vulkan 内联 5-tap AMD FidelityFX CAS 对比度自适应锐化上采样**（默认 `render_scale=0.75`，减少 ~44% 3D/光影像素带宽，HUD/文字维持 100% 原生 Retina 清晰度）。
-4. **Phase 3 · 原生 Sodium 视频设置界面深度整合**：
-   - 面向 **Sodium `0.9.4-beta2`** 视频设置页面以可选集成方式挂载 ASVO 设置页（与 Iris `1.12.1-snapshot+mc26.3-build.6048` 类似，采用本地/可选编译期对接方案，因该 Iris Vulkan 快照尚仅发布于 GitHub 构建页而非 Modrinth，保持运行时零强依赖），提供图形化开关、3D 缩放滑块（`50%–100%`）、CAS 锐度调节与 Metal HUD 开关。
-5. **长期演进选项**：评估后续驱动暴露完整 `VK_EXT_metal_objects` 后的零等待 `MetalFX Spatial` 原生加速或热点路径下沉至 Metal 4 的必要性。
+### Phase 2 & Phase 3：进阶优化（已在 `0.1.0-alpha.6` 完成落地）
+1. **SPIR-V FP16 降精度 + 原生常量与孤岛收益剪枝（已实现）**：在 `vkCreateShaderModule` 统一入口（覆盖 RenderPearl 与 Iris）针对安全算术及胶水指令链降为原生 `OpCapability Float16` / `half`（自动回退 `RelaxedPrecision`），将可精确表达常量直接发射为 `OpConstant %half` 并裁剪不划算连通孤岛（实测削减 75.5% `OpFConvert`），同时经由污点传播保护 UV、深度、矩阵、导数、分母与 `NoContraction`。
+2. **安全 RenderPass 缝合 + 写屏障合并（已实现）**：延迟关闭附件匹配且无清屏的连续动态 RenderPass 并附带纹理自反馈守卫（29s 实测缝合 `2,563` 次、`0` 回退），同时将连续 `writeToBuffer` 屏障延迟合并（`3,059` 次），并将 `STORAGE_BIT` 限定为 `RGBA8_UNORM` 保留 Iris G-Buffer 的无损压缩。
+3. **3D 场景缩放 + 原生 MetalFX Spatial / CAS 超分（已实现）**：
+   - 基于上游 Mesa `main` (`5c23a0a`) 整合 5 个 KosmicKrisp MR 及基于 Draft MR `!46529` 裁切适配的 `MTL4FXSpatialScaler`（`vkCmdPushConstants` 通道），默认 `render_scale=0.75`（减少 44% 着色像素）；不支持时自动回退至内联 5-tap AMD FidelityFX CAS 或线性缩放，HUD/UI 维持 100% 原生清晰度。
+4. **原生 Sodium 0.9.4 视频设置界面深度整合（已实现）**：
+   - 通过 `ConfigEntryPoint` / `@ConfigEntryPointForge` 在 Sodium 视频设置挂载 **Apple Silicon (ASVO)** 独立标签页（内置 `en_us` / `zh_cn` 双语），支持图形化调节 `render_scale`、`upscaler`、`cas_sharpness` 及各 GPU/驱动开关并持久化至 `config/asvo.properties`。
+   - 运行时声明 `Sodium >= 0.9.4-beta.2` 与 `Iris >= 1.12.1-snapshot` 为硬性最低依赖（Iris `1.12.3+` 现已正式上架 Modrinth，同时兼容早期 `1.12.1-snapshot` GitHub 构建）。
 
 ---
 
-## 五、计划中的仓库结构（待代码阶段审批后落地）
+## 五、当前仓库结构
 
 ```text
 Apple-Silicon-VK-Optimization/
-├── docs/                         # 项目规划、基线测试指南与实测记录
-├── common/                       # 平台无关核心实现（Java 25 + LWJGL Vulkan/VMA + Mixin）
-│   ├── config/                   # 零热路径开销开关，支持逐模块降级排障
-│   ├── cache/                    # MVP-1：VkPipelineCache 持久化
-│   ├── uma/                      # MVP-2：UMA Shared 零拷贝与屏障精简
-│   └── tbdr/                     # MVP-3：TBDR Memoryless 瞬态附件
-├── fabric/                       # Fabric 26.3 客户端壳（单向依赖 common）
-└── neoforge/                     # NeoForge 26.3 客户端壳（单向依赖 common）
+├── README.md / README_ZH.md      # 中英文说明与实测对比文档
+├── docs/                         # 路线图与 KosmicKrisp 基线指南
+├── native/kosmickrisp/           # 上游 Mesa MR 补丁归档与 PATCHES.md 索引
+├── common/                       # 平台无关核心（Java 25 + LWJGL + Mixin + Sodium UI + lang）
+├── fabric/                       # Fabric 26.3 客户端（sodium >= 0.9.4-beta.2, iris >= 1.12.1-snapshot）
+└── neoforge/                     # NeoForge 26.3 客户端（sodium >= 0.9.4-beta.2, iris >= 1.12.1-snapshot）
 ```

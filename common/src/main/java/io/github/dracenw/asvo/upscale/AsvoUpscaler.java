@@ -40,15 +40,21 @@ public final class AsvoUpscaler {
         activeCommandEncoder = encoder;
     }
 
+    public static float effectiveRenderScale() {
+        return AsvoConfig.dynamicResolution
+                ? AsvoDynamicResolution.currentScale()
+                : AsvoConfig.renderScale;
+    }
+
     public static boolean isScalingActive(int nativeW, int nativeH) {
         return AsvoConfig.isActive()
-                && AsvoConfig.renderScale < 0.995f
+                && effectiveRenderScale() < 0.995f
                 && nativeW >= 64
                 && nativeH >= 64;
     }
 
     public static int scaledDim(int nativeDim) {
-        int scaled = Math.max(32, Math.round(nativeDim * AsvoConfig.renderScale));
+        int scaled = Math.max(32, Math.round(nativeDim * effectiveRenderScale()));
         if (scaled >= 64) {
             scaled &= ~1;
         }
@@ -61,7 +67,10 @@ public final class AsvoUpscaler {
         }
         boolean preferMetalFx = "auto".equalsIgnoreCase(AsvoConfig.upscalerMode)
                 || "metalfx".equalsIgnoreCase(AsvoConfig.upscalerMode);
+        // MTLFXSpatialScaler supports up to 2x per axis; fall back to CAS at 30%-45% scale.
+        boolean withinMetalFxRatio = dst.width <= src.width * 2 && dst.height <= src.height * 2;
         if (preferMetalFx
+                && withinMetalFxRatio
                 && AsvoDriverBootstrap.isMetalFxSpatialAvailable()
                 && src.getColorTexture() != null
                 && dst.getColorTexture() != null
@@ -101,7 +110,7 @@ public final class AsvoUpscaler {
         AsvoMod.LOGGER.info(
                 "[ASVO] 3D Spatial Upscaler active: {}x{} -> {}x{} (scale={}, pixels=-{}%, mode={})",
                 src.width, src.height, dst.width, dst.height,
-                AsvoConfig.renderScale, savedPct, mode);
+                effectiveRenderScale(), savedPct, mode);
     }
 
     private static CompiledRenderPipeline selectPipeline() {

@@ -96,6 +96,14 @@ public final class SpirvFp16Rewriter {
     private static final int GLSL_FLOOR = 8;
     private static final int GLSL_CEIL = 9;
     private static final int GLSL_FRACT = 10;
+    private static final int GLSL_SIN = 13;
+    private static final int GLSL_COS = 14;
+    private static final int GLSL_POW = 26;
+    private static final int GLSL_EXP = 27;
+    private static final int GLSL_LOG = 28;
+    private static final int GLSL_EXP2 = 29;
+    private static final int GLSL_LOG2 = 30;
+    private static final int GLSL_SQRT = 31;
     private static final int GLSL_INVERSE_SQRT = 32;
     private static final int GLSL_FMIN = 37;
     private static final int GLSL_FMAX = 40;
@@ -407,6 +415,12 @@ public final class SpirvFp16Rewriter {
             promote[id] = true;
             promoteCount++;
         }
+        if (promoteCount > 0) {
+            int demoted = demoteTaintedSensitiveOps(
+                    words, wordLen, firstFuncPos, bound, glslExtId, tainted, promote);
+            promoteCount -= demoted;
+            protectedTainted += demoted;
+        }
 
         if (promoteCount == 0) {
             AsvoShaderStats.recordOptimized(0, protectedTainted);
@@ -590,7 +604,9 @@ public final class SpirvFp16Rewriter {
     }
 
     private static int operandStart(int op) {
-        return op == OP_EXT_INST ? 5 : 3;
+        if (op == OP_EXT_INST) return 5;
+        if (op == OP_SELECT) return 4;
+        return 3;
     }
 
     private static int operandEnd(int op, int wc) {
@@ -602,7 +618,8 @@ public final class SpirvFp16Rewriter {
     private static boolean isSafeGlue(int op, int wc) {
         return (op == OP_COMPOSITE_EXTRACT && wc == 5)
                 || (op == OP_VECTOR_SHUFFLE && wc >= 6)
-                || (op == OP_COMPOSITE_CONSTRUCT && wc >= 4);
+                || (op == OP_COMPOSITE_CONSTRUCT && wc >= 4)
+                || (op == OP_COPY_OBJECT && wc == 4);
     }
 
     private static boolean allOperandsHaveF32Width(
@@ -641,7 +658,7 @@ public final class SpirvFp16Rewriter {
             boolean[] glueCandidate, boolean[] isConstant) {
         int coalesced = 0;
         boolean[] usedByPromoted = new boolean[bound];
-        for (int iter = 0; iter < 3; iter++) {
+        for (int iter = 0; iter < 5; iter++) {
             Arrays.fill(usedByPromoted, false);
             int pos = firstFuncPos;
             while (pos < wordLen) {
@@ -686,6 +703,8 @@ public final class SpirvFp16Rewriter {
                                 else if (!isConstant[opId]) allPromotedOrConst = false;
                             }
                             match = rw >= 2 && anyPromoted && (allPromotedOrConst || usedByPromoted[res]);
+                        } else if (op == OP_COPY_OBJECT) {
+                            match = wc == 4 && promote[words[pos + 3]];
                         }
                         if (match) {
                             promote[res] = true;
@@ -926,6 +945,13 @@ public final class SpirvFp16Rewriter {
             }
             return;
         }
+        if (op == OP_SELECT) {
+            for (int k = 4; k < wc; k++) {
+                int id = words[pos + k];
+                if (validId(id, bound) && promote[id]) needsF32Bridge[id] = true;
+            }
+            return;
+        }
         int start = hasTypedResult(op) ? 3 : 1;
         for (int k = start; k < wc; k++) {
             int id = words[pos + k];
@@ -958,6 +984,8 @@ public final class SpirvFp16Rewriter {
         boolean changed = false;
         if (op == OP_EXT_INST) {
             for (int k = 5; k < wc; k++) changed |= markTaint(words[pos + k], tainted, bound);
+        } else if (op == OP_SELECT) {
+            for (int k = 4; k < wc; k++) changed |= markTaint(words[pos + k], tainted, bound);
         } else if (op == OP_FDIV) {
             if (wc >= 5) changed |= markTaint(words[pos + 4], tainted, bound);
         } else if (op == OP_COMPOSITE_EXTRACT || op == 68) {
@@ -990,16 +1018,58 @@ public final class SpirvFp16Rewriter {
             }
         } else if (op == OP_EXT_INST) {
             for (int k = 5; k < wc; k++) markTaint(words[pos + k], tainted, bound);
+        } else if (op == OP_SELECT) {
+            for (int k = 4; k < wc; k++) markTaint(words[pos + k], tainted, bound);
         } else {
             for (int k = 3; k < wc; k++) markTaint(words[pos + k], tainted, bound);
         }
     }
 
+    private static int demoteTaintedSensitiveOps(
+            int[] words, int wordLen, int firstFuncPos, int bound, int glslExtId,
+            boolean[] tainted, boolean[] promote) {
+        int demoted = 0;
+        int pos = firstFuncPos;
+        while (pos < wordLen) {
+            int w0 = words[pos];
+            int wc = (w0 >>> 16) & 0xFFFF;
+            int op = w0 & 0xFFFF;
+            if (wc >= 3 && validId(words[pos + 2], bound) && promote[words[pos + 2]]
+                    && isSensitiveHalfOp(op, words, pos, wc, glslExtId)) {
+                int end = operandEnd(op, wc);
+                for (int k = operandStart(op); k < end; k++) {
+                    int opId = words[pos + k];
+                    if (validId(opId, bound) && tainted[opId]) {
+                        promote[words[pos + 2]] = false;
+                        demoted++;
+                        break;
+                    }
+                }
+            }
+            pos += wc;
+        }
+        return demoted;
+    }
+
+    private static boolean isSensitiveHalfOp(int op, int[] words, int pos, int wc, int glslExtId) {
+        if (op == OP_DOT || op == OP_SELECT) {
+            return true;
+        }
+        if (op == OP_EXT_INST && wc >= 5 && glslExtId > 0 && words[pos + 3] == glslExtId) {
+            int ext = words[pos + 4];
+            return ext == GLSL_FSIGN || ext == GLSL_SIN || ext == GLSL_COS
+                    || ext == GLSL_SQRT || ext == GLSL_STEP || ext == GLSL_SMOOTH_STEP;
+        }
+        return false;
+    }
+
     private static boolean isSafeArithmetic(int op, int[] words, int pos, int wc, int glslExtId) {
         return switch (op) {
-            case OP_FNEGATE, OP_FADD, OP_FSUB, OP_FMUL, OP_FREM, OP_FMOD, OP_VECTOR_TIMES_SCALAR -> true;
+            case OP_FNEGATE, OP_FADD, OP_FSUB, OP_FMUL, OP_FREM, OP_FMOD, OP_VECTOR_TIMES_SCALAR, OP_DOT -> true;
+            case OP_SELECT -> wc == 6;
             case OP_EXT_INST -> wc >= 5 && glslExtId > 0 && words[pos + 3] == glslExtId && switch (words[pos + 4]) {
-                case GLSL_FABS, GLSL_FMIN, GLSL_FMAX, GLSL_FCLAMP, GLSL_FMIX, GLSL_FMA -> true;
+                case GLSL_FABS, GLSL_FSIGN, GLSL_FMIN, GLSL_FMAX, GLSL_FCLAMP, GLSL_FMIX, GLSL_FMA,
+                        GLSL_SIN, GLSL_COS, GLSL_SQRT, GLSL_STEP, GLSL_SMOOTH_STEP -> true;
                 default -> false;
             };
             default -> false;
@@ -1010,15 +1080,14 @@ public final class SpirvFp16Rewriter {
         if ((op >= OP_IMAGE_SAMPLE_IMPLICIT_LOD && op <= OP_IMAGE_READ)
                 || (op >= OP_DPDX && op <= OP_FWIDTH_COARSE)
                 || (op >= OP_MATRIX_TIMES_SCALAR && op <= OP_OUTER_PRODUCT)
-                || op == OP_FDIV || op == OP_BITCAST || op == OP_DOT) {
+                || op == OP_FDIV || op == OP_BITCAST) {
             return true;
         }
         if (op == OP_EXT_INST && wc >= 5 && glslExtId > 0 && words[pos + 3] == glslExtId) {
             int ext = words[pos + 4];
             return ext == GLSL_ROUND || ext == GLSL_ROUND_EVEN || ext == GLSL_TRUNC
-                    || ext == GLSL_FSIGN || ext == GLSL_FLOOR || ext == GLSL_CEIL
+                    || ext == GLSL_FLOOR || ext == GLSL_CEIL
                     || ext == GLSL_FRACT || ext == GLSL_INVERSE_SQRT
-                    || ext == GLSL_STEP || ext == GLSL_SMOOTH_STEP
                     || (ext >= GLSL_LENGTH && ext <= GLSL_REFRACT);
         }
         return false;

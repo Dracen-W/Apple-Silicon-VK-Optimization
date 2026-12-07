@@ -13,16 +13,20 @@ import java.util.Set;
 public class AsvoMixinPlugin implements IMixinConfigPlugin {
     private static final String IRIS_PIPELINE_MIXIN = "io.github.dracenw.asvo.mixin.IrisVulkanGraphicsPipelineMixin";
     private static final String IRIS_TARGETS_MIXIN = "io.github.dracenw.asvo.mixin.IrisRenderTargetsMixin";
+    private static final String IRIS_SHADOW_DIRECTIVES_MIXIN = "io.github.dracenw.asvo.mixin.IrisPackShadowDirectivesMixin";
     private static final String IRIS_PIPELINE_RESOURCE = "net/irisshaders/iris/vulkan/VulkanGraphicsPipeline.class";
     private static final String IRIS_TARGETS_RESOURCE = "net/irisshaders/iris/targets/RenderTargets.class";
+    private static final String IRIS_SHADOW_DIRECTIVES_RESOURCE = "net/irisshaders/iris/shaderpack/properties/PackShadowDirectives.class";
 
     private boolean irisPipelinePresent;
     private boolean irisTargetsPresent;
+    private boolean irisShadowDirectivesPresent;
 
     @Override
     public void onLoad(String mixinPackage) {
         this.irisPipelinePresent = hasResource(IRIS_PIPELINE_RESOURCE);
         this.irisTargetsPresent = hasResource(IRIS_TARGETS_RESOURCE);
+        this.irisShadowDirectivesPresent = hasResource(IRIS_SHADOW_DIRECTIVES_RESOURCE);
     }
 
     private static boolean hasResource(String resource) {
@@ -48,6 +52,9 @@ public class AsvoMixinPlugin implements IMixinConfigPlugin {
         }
         if (IRIS_TARGETS_MIXIN.equals(mixinClassName)) {
             return irisTargetsPresent;
+        }
+        if (IRIS_SHADOW_DIRECTIVES_MIXIN.equals(mixinClassName)) {
+            return irisShadowDirectivesPresent;
         }
         return true;
     }

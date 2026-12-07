@@ -15,6 +15,10 @@ neoForge {
 dependencies {
     compileOnly 'org.spongepowered:mixin:0.8.7'
     compileOnly 'org.ow2.asm:asm-tree:9.7.1'
+    def sodiumApiJar = rootProject.file('cache/libs/sodium-api-0.9.4-beta.2+mc26.3.jar')
+    if (sodiumApiJar.exists()) {
+        compileOnly files(sodiumApiJar)
+    }
 }
 
 def bundledDriverLibDir = rootProject.file('cache/vulkan-sdk/sdk/macOS/lib')

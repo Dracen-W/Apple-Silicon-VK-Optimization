@@ -1,6 +1,7 @@
 package io.github.dracenw.asvo.mixin;
 
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
@@ -14,6 +15,7 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuBuffer;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import com.mojang.renderpearl.backend.vulkan.VulkanRenderPass;
+import com.mojang.renderpearl.backend.vulkan.VulkanTransientMemory;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
 import io.github.dracenw.asvo.config.AsvoConfig;
 import io.github.dracenw.asvo.tbdr.AsvoRenderPassStitcher;
@@ -32,6 +34,8 @@ import org.joml.Vector4fc;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRDynamicRendering;
 import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VK12;
+import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkRect2D;
 import org.lwjgl.vulkan.VkRenderingAttachmentInfo;
@@ -59,6 +63,10 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
     @Shadow
     @Final
     private CheckpointExtension.CheckpointStorage checkpointStorage;
+
+    @Shadow
+    @Final
+    private VulkanTransientMemory transientMemory;
 
     @Shadow
     private VkCommandBuffer currentCommandBuffer;
@@ -116,6 +124,24 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
 
     @Unique
     private Supplier<String> asvo$openPassLabel;
+
+    @Unique
+    private static final int ASVO_MAX_REDIR_BUFFERS = 16;
+
+    @Unique
+    private final VulkanGpuBuffer[] asvo$redirOrigBuf = new VulkanGpuBuffer[ASVO_MAX_REDIR_BUFFERS];
+
+    @Unique
+    private final long[] asvo$redirDstOffset = new long[ASVO_MAX_REDIR_BUFFERS];
+
+    @Unique
+    private final long[] asvo$redirLen = new long[ASVO_MAX_REDIR_BUFFERS];
+
+    @Unique
+    private final GpuBufferSlice[] asvo$redirSlice = new GpuBufferSlice[ASVO_MAX_REDIR_BUFFERS];
+
+    @Unique
+    private int asvo$redirCount;
 
     @Override
     public boolean asvo$encodeMetalFxSpatial(
@@ -186,6 +212,55 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
             AsvoTbdrContext.recordRenderPassEndBarrier(cb, stack);
             AsvoTbdrStats.recordRenderPassBarrier();
         }
+        this.asvo$flushDeferredRedirects();
+    }
+
+    @Unique
+    private void asvo$trackPendingWriteBuffer(long vkBuf) {
+        this.asvo$pendingWriteBarrier = true;
+        if (vkBuf != 0L
+                && !this.asvo$hasPendingBuffer(vkBuf)
+                && this.asvo$pendingWriteCount < this.asvo$pendingWriteBuffers.length) {
+            this.asvo$pendingWriteBuffers[this.asvo$pendingWriteCount++] = vkBuf;
+        }
+    }
+
+    @Unique
+    private int asvo$findRedirectSlot(VulkanGpuBuffer buf, long vkBuf) {
+        for (int i = 0; i < this.asvo$redirCount; i++) {
+            VulkanGpuBuffer orig = this.asvo$redirOrigBuf[i];
+            if (orig == buf || (orig != null && !orig.isClosed() && orig.vkBuffer() == vkBuf)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Unique
+    private void asvo$flushDeferredRedirects() {
+        int count = this.asvo$redirCount;
+        if (count == 0) {
+            return;
+        }
+        this.asvo$redirCount = 0;
+        VkCommandBuffer cb = this.currentCommandBuffer;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkBufferCopy.Buffer copyRegion = VkBufferCopy.calloc(1, stack);
+            for (int i = 0; i < count; i++) {
+                VulkanGpuBuffer orig = this.asvo$redirOrigBuf[i];
+                GpuBufferSlice staged = this.asvo$redirSlice[i];
+                long dstOff = this.asvo$redirDstOffset[i];
+                long len = this.asvo$redirLen[i];
+                this.asvo$redirOrigBuf[i] = null;
+                this.asvo$redirSlice[i] = null;
+                if (cb != null && orig != null && !orig.isClosed()
+                        && staged != null && staged.buffer() instanceof VulkanGpuBuffer srcVk && !srcVk.isClosed()) {
+                    copyRegion.get(0).srcOffset(staged.offset()).dstOffset(dstOff).size(len);
+                    VK12.vkCmdCopyBuffer(cb, srcVk.vkBuffer(), orig.vkBuffer(), copyRegion);
+                    this.asvo$trackPendingWriteBuffer(orig.vkBuffer());
+                }
+            }
+        }
     }
 
     @Override
@@ -197,12 +272,64 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
             return;
         }
         this.asvo$activePassStitched = false;
+        this.asvo$reopenOpenRendering(false);
+        AsvoTbdrStats.recordStitchAliasingBreak();
+    }
+
+    @Override
+    public GpuBufferSlice asvo$resolveRedirectedVertexSlice(GpuBufferSlice slice) {
+        if (this.asvo$redirCount == 0 || slice == null
+                || !(slice.buffer() instanceof VulkanGpuBuffer vkBuf) || vkBuf.isClosed()) {
+            return slice;
+        }
+        int slot = this.asvo$findRedirectSlot(vkBuf, vkBuf.vkBuffer());
+        if (slot < 0) {
+            return slice;
+        }
+        long dstOff = this.asvo$redirDstOffset[slot];
+        long len = this.asvo$redirLen[slot];
+        if (slice.offset() >= dstOff && slice.offset() + slice.length() <= dstOff + len) {
+            return this.asvo$redirSlice[slot].slice(slice.offset() - dstOff, slice.length());
+        }
+        this.asvo$reopenOpenRendering(true);
+        return slice;
+    }
+
+    @Override
+    public GpuBufferSlice asvo$resolveRedirectedIndexBuffer(GpuBuffer buffer) {
+        if (this.asvo$redirCount == 0 || !(buffer instanceof VulkanGpuBuffer vkBuf) || vkBuf.isClosed()) {
+            return null;
+        }
+        int slot = this.asvo$findRedirectSlot(vkBuf, vkBuf.vkBuffer());
+        if (slot < 0) {
+            return null;
+        }
+        if (this.asvo$redirDstOffset[slot] == 0L && this.asvo$redirLen[slot] >= vkBuf.size()) {
+            return this.asvo$redirSlice[slot];
+        }
+        this.asvo$reopenOpenRendering(true);
+        return null;
+    }
+
+    @Unique
+    private void asvo$reopenOpenRendering(boolean flushRedirects) {
         VkCommandBuffer cb = this.currentCommandBuffer;
+        if (cb == null) {
+            if (flushRedirects) {
+                this.asvo$flushDeferredRedirects();
+            }
+            return;
+        }
         KHRDynamicRendering.vkCmdEndRenderingKHR(cb);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             AsvoTbdrContext.recordRenderPassEndBarrier(cb, stack);
             AsvoTbdrStats.recordRenderPassBarrier();
-            AsvoTbdrStats.recordStitchAliasingBreak();
+        }
+        if (flushRedirects) {
+            this.asvo$flushDeferredRedirects();
+            this.asvo$flushPendingWriteBarrier();
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
 
             int colorCount = this.asvo$openColorViews != null ? this.asvo$openColorViews.length : 0;
             VkRenderingAttachmentInfo.Buffer colorBuf = VkRenderingAttachmentInfo.calloc(colorCount, stack);
@@ -281,8 +408,46 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
         }
     }
 
-    @Inject(method = "writeToBuffer", at = @At("HEAD"))
+    @Inject(method = "writeToBuffer", at = @At("HEAD"), cancellable = true)
     private void asvo$prepareWriteToBuffer(GpuBufferSlice dst, ByteBuffer data, CallbackInfo ci) {
+        if (AsvoConfig.isActive()
+                && AsvoConfig.tbdrMemoryless
+                && AsvoConfig.renderPassStitch
+                && this.asvo$stitchedPassOpen
+                && this.currentCommandBuffer != null
+                && dst != null
+                && data != null
+                && data.remaining() > 0
+                && dst.buffer() instanceof VulkanGpuBuffer vkBuf
+                && !vkBuf.isClosed()) {
+            int usage = vkBuf.usage();
+            int allowed = GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX;
+            int forbidden = GpuBuffer.USAGE_MAP_READ
+                    | GpuBuffer.USAGE_MAP_WRITE
+                    | GpuBuffer.USAGE_UNIFORM
+                    | GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER
+                    | GpuBuffer.USAGE_INDIRECT_PARAMETERS;
+            if ((usage & allowed) != 0 && (usage & forbidden) == 0) {
+                long dstOff = dst.offset();
+                int len = data.remaining();
+                int slot = this.asvo$findRedirectSlot(vkBuf, vkBuf.vkBuffer());
+                boolean canRecord = (slot < 0 && this.asvo$redirCount < ASVO_MAX_REDIR_BUFFERS)
+                        || (slot >= 0 && dstOff <= this.asvo$redirDstOffset[slot]
+                                && dstOff + len >= this.asvo$redirDstOffset[slot] + this.asvo$redirLen[slot]);
+                if (canRecord) {
+                    GpuBufferSlice staged = this.transientMemory.uploadStaging(
+                            data, 16L, usage | GpuBuffer.USAGE_COPY_SRC);
+                    int target = slot >= 0 ? slot : this.asvo$redirCount++;
+                    this.asvo$redirOrigBuf[target] = vkBuf;
+                    this.asvo$redirDstOffset[target] = dstOff;
+                    this.asvo$redirLen[target] = len;
+                    this.asvo$redirSlice[target] = staged;
+                    AsvoTbdrStats.recordRedirectedBufferWrite();
+                    ci.cancel();
+                    return;
+                }
+            }
+        }
         this.asvo$flushOpenRenderPass();
         long vkBuf = (dst != null && dst.buffer() instanceof VulkanGpuBuffer b) ? b.vkBuffer() : 0L;
         this.asvo$currentWriteBuffer = vkBuf;
@@ -314,6 +479,7 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
             return;
         }
         this.asvo$flushOpenRenderPass();
+        this.asvo$flushPendingWriteBarrier();
     }
 
     @Redirect(
@@ -423,6 +589,14 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
         this.asvo$openDepthView = null;
     }
 
+    @Inject(method = "submitRenderPass", at = @At("RETURN"))
+    private void asvo$flushRedirectsOnRealEnd(CallbackInfo ci) {
+        if (!this.asvo$stitchedPassOpen && this.asvo$redirCount > 0) {
+            this.asvo$flushDeferredRedirects();
+            this.asvo$flushPendingWriteBarrier();
+        }
+    }
+
     @Unique
     private boolean asvo$canStitch(RenderPassDescriptor desc) {
         if (desc == null || this.asvo$openColorViews == null || this.asvo$openWidth <= 0 || this.asvo$openHeight <= 0) {
@@ -482,6 +656,7 @@ public abstract class VulkanCommandEncoderMixin implements AsvoMetalFxEncoder, A
     )
     private void asvo$flushBeforeCommand(CallbackInfo ci) {
         this.asvo$flushOpenRenderPass();
+        this.asvo$flushDeferredRedirects();
         this.asvo$flushPendingWriteBarrier();
     }
 

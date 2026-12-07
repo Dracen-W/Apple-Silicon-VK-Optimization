@@ -6,6 +6,7 @@
   "plugin": "io.github.dracenw.asvo.mixin.AsvoMixinPlugin",
   "client": [
     "GameRendererUpscaleMixin",
+    "IrisPackShadowDirectivesMixin",
     "IrisRenderTargetsMixin",
     "IrisVulkanGraphicsPipelineMixin",
     "NativeLibrariesBootstrapMixin",
