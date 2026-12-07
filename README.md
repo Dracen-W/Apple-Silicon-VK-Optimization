@@ -9,6 +9,11 @@ Apple Silicon Vulkan & Metal 4 performance and power-efficiency optimization mod
 > [!IMPORTANT]
 > **Hardware Testing Notice**: Currently **tested only on Apple M1** (MacBook Air, macOS 27.2.1). Apple Silicon **M2 / M3 / M4 / M5** chips share the same Unified Memory Architecture (UMA), Tile-Based Deferred Rendering (TBDR), and Metal 4 / MetalFX stack and are expected to work, but have **not yet been verified on real hardware**. Feedback from M2+ testers is welcome!
 
+### AI-Assisted Development Disclosure
+
+> [!NOTE]
+> **Transparency Notice**: ASVO's Java/Gradle codebase, bilingual documentation, and mod icon (`assets/asvo/icon.png`) were created with **substantial AI assistance** under human direction, architecture/safety review, SPIR-V validation (`spirv-val` / `spirv-cross`), and real-hardware testing on Apple M1. All source code and KosmicKrisp Mesa patch provenance (`native/kosmickrisp/PATCHES.md`) are open-source under MIT and distributed primarily via **GitHub Releases** (ASVO is not published on Modrinth due to Modrinth's restrictions on AI-assisted code).
+
 ## Requirements & Minimum Versions
 
 | Dependency | Minimum Version | Notes |

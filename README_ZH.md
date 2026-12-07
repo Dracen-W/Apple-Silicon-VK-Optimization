@@ -9,6 +9,11 @@
 > [!IMPORTANT]
 > **硬件实测声明**：目前仅在 **Apple M1**（MacBook Air，macOS 27.2.1）上完成实机验证。同属 Apple Silicon 的 **M2 / M3 / M4 / M5** 在 UMA 统一内存、TBDR 架构与 Metal 4 / MetalFX 栈上理论上同样适用，但**尚未进行实机测试**，欢迎 M2 及以上机型玩家反馈测试结果！
 
+### AI 辅助开发声明
+
+> [!NOTE]
+> **透明披露**：ASVO 的 Java/Gradle 代码、双语文档与模组图标（`assets/asvo/icon.png`）均在开发者本人主导需求设计、安全审核、SPIR-V 工具链校验（`spirv-val` / `spirv-cross`）与 Apple M1 实机测试下，由 **AI 大量辅助完成**。全部源码及 KosmicKrisp Mesa 补丁来源（`native/kosmickrisp/PATCHES.md`）均以 MIT 协议在 GitHub 完全开源，正式安装包统一通过 **GitHub Releases** 发布（因 Modrinth 内容规则限制 AI 辅助代码上架，故不上架 Modrinth）。
+
 ## 最低依赖要求（硬性依赖）
 
 | 依赖项 | 最低版本要求 | 说明 |
