@@ -168,6 +168,9 @@ public final class SpirvFp16Rewriter {
         boolean[] arithCandidate = new boolean[bound];
         boolean[] glueCandidate = new boolean[bound];
         boolean[] isConstant = new boolean[bound];
+        boolean[] canLowerConst = new boolean[bound];
+        int[] constWordPos = new int[bound];
+        int[] constWidth = new int[bound];
 
         int fragEntries = 0;
         int otherEntries = 0;
@@ -249,6 +252,66 @@ public final class SpirvFp16Rewriter {
                     if (wc >= 4 && validId(words[pos + 1], bound)) {
                         int dec = words[pos + 3];
                         if (dec == DEC_BUILTIN || dec == DEC_NO_CONTRACTION) tainted[words[pos + 1]] = true;
+                    }
+                }
+                case OP_CONSTANT -> {
+                    if (wc >= 4 && validId(words[pos + 1], bound) && validId(words[pos + 2], bound)) {
+                        int ty = words[pos + 1];
+                        int res = words[pos + 2];
+                        resultType[res] = ty;
+                        isConstant[res] = true;
+                        if (isF32Scalar[ty] && wc == 4
+                                && isExactOrNormalFp16(Float.intBitsToFloat(words[pos + 3]))) {
+                            canLowerConst[res] = true;
+                            constWordPos[res] = pos;
+                            constWidth[res] = 1;
+                        }
+                    }
+                }
+                case OP_CONSTANT_COMPOSITE -> {
+                    if (wc >= 3 && validId(words[pos + 1], bound) && validId(words[pos + 2], bound)) {
+                        int ty = words[pos + 1];
+                        int res = words[pos + 2];
+                        resultType[res] = ty;
+                        isConstant[res] = true;
+                        int elem = vecElemType[ty];
+                        int cnt = vecCompCount[ty];
+                        if (elem > 0 && isF32Scalar[elem] && cnt >= 2 && cnt <= 4 && wc == 3 + cnt) {
+                            boolean allLowerable = true;
+                            for (int k = 3; k < wc; k++) {
+                                int cid = words[pos + k];
+                                if (!validId(cid, bound) || !canLowerConst[cid]) {
+                                    allLowerable = false;
+                                    break;
+                                }
+                            }
+                            if (allLowerable) {
+                                canLowerConst[res] = true;
+                                constWordPos[res] = pos;
+                                constWidth[res] = cnt;
+                            }
+                        }
+                    }
+                }
+                case OP_CONSTANT_NULL -> {
+                    if (wc == 3 && validId(words[pos + 1], bound) && validId(words[pos + 2], bound)) {
+                        int ty = words[pos + 1];
+                        int res = words[pos + 2];
+                        resultType[res] = ty;
+                        isConstant[res] = true;
+                        if (isF32Scalar[ty]) {
+                            canLowerConst[res] = true;
+                            constWordPos[res] = pos;
+                            constWidth[res] = 1;
+                        } else {
+                            int elem = vecElemType[ty];
+                            int cnt = vecCompCount[ty];
+                            if (elem > 0 && isF32Scalar[elem] && cnt >= 2 && cnt <= 4) {
+                                canLowerConst[res] = true;
+                                constWordPos[res] = pos;
+                                constWidth[res] = cnt;
+                            }
+                        }
                     }
                 }
                 default -> {
@@ -353,9 +416,13 @@ public final class SpirvFp16Rewriter {
             return emitRelaxedDecorations(input, words, wordLen, bound, promote, alreadyRelaxed,
                     lastAnnotationEnd >= 0 ? lastAnnotationEnd : firstSection9Pos, protectedTainted);
         }
+        for (int id = 1; id < bound; id++) {
+            if (hasOtherDecoration[id]) canLowerConst[id] = false;
+        }
         return emitTrueFloat16(input, words, wordLen, bound, firstSection9Pos, firstFuncPos, lastCapEnd,
                 hasFloat16Cap, f16ScalarId, f16VecIds, f32Width, resultType, promote,
-                tainted, hasOtherDecoration, glueCandidate, isConstant, protectedTainted);
+                tainted, hasOtherDecoration, glueCandidate, isConstant,
+                canLowerConst, constWordPos, constWidth, protectedTainted);
     }
 
     private static byte[] emitRelaxedDecorations(
@@ -387,7 +454,8 @@ public final class SpirvFp16Rewriter {
             byte[] input, int[] words, int wordLen, int bound, int firstSection9Pos, int firstFuncPos,
             int lastCapEnd, boolean hasFloat16Cap, int existingF16Scalar, int[] existingF16Vecs,
             int[] f32Width, int[] resultType, boolean[] promote, boolean[] tainted,
-            boolean[] hasOtherDecoration, boolean[] glueCandidate, boolean[] isConstant, int protectedTainted) {
+            boolean[] hasOtherDecoration, boolean[] glueCandidate, boolean[] isConstant,
+            boolean[] canLowerConst, int[] constWordPos, int[] constWidth, int protectedTainted) {
         validatePromotedOperands(words, wordLen, firstFuncPos, bound, f32Width, resultType, promote);
         int coalescedGlueCount = expandGlueCandidates(
                 words, wordLen, firstFuncPos, bound, f32Width, resultType,
@@ -395,16 +463,19 @@ public final class SpirvFp16Rewriter {
 
         boolean[] needsF32Bridge = new boolean[bound];
         computeNeedsF32Bridge(words, wordLen, firstFuncPos, bound, promote, needsF32Bridge);
-        int prunedIsolatedCount = pruneIsolatedPromoted(
-                words, wordLen, firstFuncPos, bound, promote, glueCandidate, isConstant, needsF32Bridge);
+        int prunedCount = pruneUnprofitableIslands(
+                words, wordLen, firstFuncPos, bound, promote, glueCandidate, canLowerConst, needsF32Bridge);
 
         Arrays.fill(needsF32Bridge, false);
         computeNeedsF32Bridge(words, wordLen, firstFuncPos, bound, promote, needsF32Bridge);
 
         boolean[] needWidth = new boolean[5];
-        int activePromoted = collectNeededWidths(words, wordLen, firstFuncPos, bound, f32Width, resultType, promote, needWidth);
+        boolean[] needHalfConst = new boolean[bound];
+        int activePromoted = collectNeededWidths(
+                words, wordLen, firstFuncPos, bound, f32Width, resultType, promote,
+                canLowerConst, constWordPos, constWidth, needWidth, needHalfConst);
         if (activePromoted == 0) {
-            AsvoShaderStats.recordOptimized(0, 0, prunedIsolatedCount, 0, protectedTainted);
+            AsvoShaderStats.recordOptimized(0, 0, prunedCount, 0, protectedTainted);
             return input;
         }
 
@@ -427,6 +498,11 @@ public final class SpirvFp16Rewriter {
             }
         }
 
+        int[] halfConstId = new int[bound];
+        for (int id = 1; id < bound; id++) {
+            if (needHalfConst[id]) halfConstId[id] = nextId++;
+        }
+
         WordBuf buf = new WordBuf(wordLen + activePromoted * 8 + 16);
         buf.appendSlice(words, 0, HEADER_WORDS);
 
@@ -447,6 +523,7 @@ public final class SpirvFp16Rewriter {
                 for (int c = 2; c <= 4; c++) {
                     if (emitF16Vec[c]) buf.add((4 << 16) | OP_TYPE_VECTOR, f16VecIds[c], f16ScalarId, c);
                 }
+                emitHalfConstants(buf, words, bound, f16ScalarId, f16VecIds, halfConstId, constWordPos, constWidth);
             }
 
             int w0 = words[pos];
@@ -475,6 +552,8 @@ public final class SpirvFp16Rewriter {
                     int opId = words[pos + opStart + i];
                     if (promote[opId]) {
                         resolvedOps[i] = halfId[opId];
+                    } else if (halfConstId[opId] != 0) {
+                        resolvedOps[i] = halfConstId[opId];
                     } else if (blockConvStamp[opId] == blockStamp) {
                         resolvedOps[i] = blockConvId[opId];
                     } else {
@@ -506,7 +585,7 @@ public final class SpirvFp16Rewriter {
             pos += wc;
         }
         buf.setBound(nextId);
-        AsvoShaderStats.recordOptimized(activePromoted, coalescedGlueCount, prunedIsolatedCount, fconvertsEmitted, protectedTainted);
+        AsvoShaderStats.recordOptimized(activePromoted, coalescedGlueCount, prunedCount, fconvertsEmitted, protectedTainted);
         return buf.toLittleEndianBytes();
     }
 
@@ -622,12 +701,13 @@ public final class SpirvFp16Rewriter {
         return coalesced;
     }
 
-    private static int pruneIsolatedPromoted(
+    private static int pruneUnprofitableIslands(
             int[] words, int wordLen, int firstFuncPos, int bound, boolean[] promote,
-            boolean[] glueCandidate, boolean[] isConstant, boolean[] needsF32Bridge) {
-        boolean[] hasPromotedOperand = new boolean[bound];
-        boolean[] hasPromotedConsumer = new boolean[bound];
-        int[] runtimeF32Inputs = new int[bound];
+            boolean[] glueCandidate, boolean[] canLowerConst, boolean[] needsF32Bridge) {
+        int[] ufParent = new int[bound];
+        for (int id = 0; id < bound; id++) {
+            ufParent[id] = id;
+        }
         int pos = firstFuncPos;
         while (pos < wordLen) {
             int w0 = words[pos];
@@ -638,26 +718,70 @@ public final class SpirvFp16Rewriter {
                 int end = operandEnd(op, wc);
                 for (int k = operandStart(op); k < end; k++) {
                     int opId = words[pos + k];
-                    if (promote[opId]) {
-                        hasPromotedOperand[res] = true;
-                        hasPromotedConsumer[opId] = true;
-                    } else if (!isConstant[opId]) {
-                        runtimeF32Inputs[res]++;
+                    if (validId(opId, bound) && promote[opId]) {
+                        ufUnion(ufParent, res, opId);
                     }
                 }
             }
             pos += wc;
         }
+
+        int[] arithOps = new int[bound];
+        int[] outputConvs = new int[bound];
+        for (int id = 1; id < bound; id++) {
+            if (!promote[id]) continue;
+            int root = ufFind(ufParent, id);
+            if (!glueCandidate[id]) arithOps[root]++;
+            if (needsF32Bridge[id]) outputConvs[root]++;
+        }
+
+        int[] inputConvs = new int[bound];
+        int[] lastSeenRoot = new int[bound];
+        pos = firstFuncPos;
+        while (pos < wordLen) {
+            int w0 = words[pos];
+            int wc = (w0 >>> 16) & 0xFFFF;
+            int op = w0 & 0xFFFF;
+            if (hasTypedResult(op) && wc >= 3 && validId(words[pos + 2], bound) && promote[words[pos + 2]]) {
+                int root = ufFind(ufParent, words[pos + 2]);
+                int end = operandEnd(op, wc);
+                for (int k = operandStart(op); k < end; k++) {
+                    int opId = words[pos + k];
+                    if (validId(opId, bound) && !promote[opId] && !canLowerConst[opId] && lastSeenRoot[opId] != root) {
+                        lastSeenRoot[opId] = root;
+                        inputConvs[root]++;
+                    }
+                }
+            }
+            pos += wc;
+        }
+
         int pruned = 0;
         for (int id = 1; id < bound; id++) {
-            if (promote[id] && !glueCandidate[id]
-                    && !hasPromotedOperand[id] && !hasPromotedConsumer[id]
-                    && runtimeF32Inputs[id] >= 2 && needsF32Bridge[id]) {
+            if (!promote[id]) continue;
+            int root = ufFind(ufParent, id);
+            if (arithOps[root] <= inputConvs[root] + outputConvs[root]) {
                 promote[id] = false;
                 pruned++;
             }
         }
         return pruned;
+    }
+
+    private static int ufFind(int[] parent, int x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    }
+
+    private static void ufUnion(int[] parent, int a, int b) {
+        int ra = ufFind(parent, a);
+        int rb = ufFind(parent, b);
+        if (ra != rb) {
+            parent[rb] = ra;
+        }
     }
 
     private static void computeNeedsF32Bridge(
@@ -677,7 +801,9 @@ public final class SpirvFp16Rewriter {
 
     private static int collectNeededWidths(
             int[] words, int wordLen, int firstFuncPos, int bound,
-            int[] f32Width, int[] resultType, boolean[] promote, boolean[] needWidth) {
+            int[] f32Width, int[] resultType, boolean[] promote,
+            boolean[] canLowerConst, int[] constWordPos, int[] constWidth,
+            boolean[] needWidth, boolean[] needHalfConst) {
         int activePromoted = 0;
         int pos = firstFuncPos;
         while (pos < wordLen) {
@@ -691,14 +817,71 @@ public final class SpirvFp16Rewriter {
                 if (rw >= 2) needWidth[1] = true;
                 int end = operandEnd(op, wc);
                 for (int k = operandStart(op); k < end; k++) {
-                    int ow = f32Width[resultType[words[pos + k]]];
-                    needWidth[ow] = true;
-                    if (ow >= 2) needWidth[1] = true;
+                    int opId = words[pos + k];
+                    if (!promote[opId] && canLowerConst[opId]) {
+                        markHalfConstantNeeded(opId, words, constWordPos, constWidth, needHalfConst, needWidth);
+                    } else {
+                        int ow = f32Width[resultType[opId]];
+                        needWidth[ow] = true;
+                        if (ow >= 2) needWidth[1] = true;
+                    }
                 }
             }
             pos += wc;
         }
         return activePromoted;
+    }
+
+    private static void markHalfConstantNeeded(
+            int constId, int[] words, int[] constWordPos, int[] constWidth,
+            boolean[] needHalfConst, boolean[] needWidth) {
+        if (needHalfConst[constId]) return;
+        needHalfConst[constId] = true;
+        int cw = constWidth[constId];
+        needWidth[cw] = true;
+        if (cw >= 2) needWidth[1] = true;
+        int cPos = constWordPos[constId];
+        if ((words[cPos] & 0xFFFF) == OP_CONSTANT_COMPOSITE) {
+            int wc = (words[cPos] >>> 16) & 0xFFFF;
+            for (int k = 3; k < wc; k++) {
+                needHalfConst[words[cPos + k]] = true;
+            }
+        }
+    }
+
+    private static void emitHalfConstants(
+            WordBuf buf, int[] words, int bound, int f16ScalarId, int[] f16VecIds,
+            int[] halfConstId, int[] constWordPos, int[] constWidth) {
+        for (int id = 1; id < bound; id++) {
+            if (halfConstId[id] == 0 || constWidth[id] != 1) continue;
+            int cPos = constWordPos[id];
+            if ((words[cPos] & 0xFFFF) == OP_CONSTANT_NULL) {
+                buf.add((3 << 16) | OP_CONSTANT_NULL, f16ScalarId, halfConstId[id]);
+            } else {
+                int halfBits = Float.floatToFloat16(Float.intBitsToFloat(words[cPos + 3])) & 0xFFFF;
+                buf.add((4 << 16) | OP_CONSTANT, f16ScalarId, halfConstId[id], halfBits);
+            }
+        }
+        for (int id = 1; id < bound; id++) {
+            if (halfConstId[id] == 0 || constWidth[id] < 2) continue;
+            int cPos = constWordPos[id];
+            int n = constWidth[id];
+            int vTy = f16VecIds[n];
+            if ((words[cPos] & 0xFFFF) == OP_CONSTANT_NULL) {
+                buf.add((3 << 16) | OP_CONSTANT_NULL, vTy, halfConstId[id]);
+            } else {
+                buf.add(((3 + n) << 16) | OP_CONSTANT_COMPOSITE, vTy, halfConstId[id]);
+                for (int k = 0; k < n; k++) {
+                    buf.add(halfConstId[words[cPos + 3 + k]]);
+                }
+            }
+        }
+    }
+
+    private static boolean isExactOrNormalFp16(float f) {
+        if (!Float.isFinite(f)) return false;
+        float abs = Math.abs(f);
+        return abs == 0.0f || (abs >= 6.1035156e-5f && abs <= 65504.0f);
     }
 
     private static void markNonPromotedConsumers(

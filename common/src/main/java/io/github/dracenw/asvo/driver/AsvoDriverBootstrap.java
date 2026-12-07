@@ -112,7 +112,9 @@ public final class AsvoDriverBootstrap {
             }
             if (setEnv("MESA_KK_MFX", "1")) {
                 metalFxSpatialAvailable = true;
-                setEnv("MESA_KK_MFX_LOG", "1");
+                if (Boolean.getBoolean("asvo.metalfx_log")) {
+                    setEnv("MESA_KK_MFX_LOG", "1");
+                }
             }
             bindLoader(loaderOut.toString());
             AsvoMod.LOGGER.info("[ASVO] Activated bundled KosmicKrisp (Vulkan 1.4.368 Mesa main + 5 MRs + MetalFX Spatial) from {} (zero launcher args required)",

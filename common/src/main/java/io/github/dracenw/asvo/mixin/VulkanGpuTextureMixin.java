@@ -26,11 +26,10 @@ public class VulkanGpuTextureMixin {
     )
     private int asvo$enableStorageForMetalFx(int usage, GpuFormat format) {
         int vkUsage = VulkanConst.textureUsageToVk(usage, format);
-        // MetalFX Spatial requires output textures to allow shader write access.
+        // MetalFX Spatial only targets RGBA8_UNORM scene/swapchain targets; avoid disabling lossless compression on other G-buffers.
         if (AsvoConfig.isActive()
                 && AsvoDriverBootstrap.isMetalFxSpatialAvailable()
-                && format != null
-                && format.hasColorAspect()
+                && format == GpuFormat.RGBA8_UNORM
                 && (usage & 15) == 15) {
             vkUsage |= VK10.VK_IMAGE_USAGE_STORAGE_BIT;
         }

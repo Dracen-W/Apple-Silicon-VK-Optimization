@@ -44,15 +44,67 @@ public final class AsvoUmaContext {
      * with a narrow {@code TRANSFER_WRITE -> (GRAPHICS | COMPUTE | TRANSFER) MEMORY_READ} dependency.
      */
     public static void recordNarrowTransferBarrier(VkCommandBuffer commandBuffer, MemoryStack stack) {
+        recordBarrier(
+                commandBuffer,
+                stack,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+    }
+
+    /**
+     * Synchronizes prior transfer/clear writes before subsequent attachment loads/stores or transfers.
+     */
+    public static void recordNarrowClearBarrier(VkCommandBuffer commandBuffer, MemoryStack stack) {
+        recordBarrier(
+                commandBuffer,
+                stack,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR);
+    }
+
+    /**
+     * Synchronizes compute shader writes (e.g. MetalFX Spatial) before subsequent GUI graphics or copy passes.
+     */
+    public static void recordComputeToGraphicsBarrier(VkCommandBuffer commandBuffer, MemoryStack stack) {
+        recordBarrier(
+                commandBuffer,
+                stack,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_SHADER_WRITE_BIT_KHR,
+                KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
+                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR,
+                KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT_KHR
+                        | KHRSynchronization2.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT_KHR);
+    }
+
+    private static void recordBarrier(
+            VkCommandBuffer commandBuffer,
+            MemoryStack stack,
+            long srcStage,
+            long srcAccess,
+            long dstStage,
+            long dstAccess
+    ) {
         VkMemoryBarrier2.Buffer barrier = VkMemoryBarrier2.calloc(1, stack)
                 .sType$Default()
-                .srcStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR)
-                .srcAccessMask(KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR)
-                .dstStageMask(KHRSynchronization2.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR
-                        | KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFER_BIT_KHR)
-                .dstAccessMask(KHRSynchronization2.VK_ACCESS_2_MEMORY_READ_BIT_KHR
-                        | KHRSynchronization2.VK_ACCESS_2_TRANSFER_WRITE_BIT_KHR);
+                .srcStageMask(srcStage)
+                .srcAccessMask(srcAccess)
+                .dstStageMask(dstStage)
+                .dstAccessMask(dstAccess);
         VkDependencyInfo dep = VkDependencyInfo.calloc(stack)
                 .sType$Default()
                 .pMemoryBarriers(barrier);

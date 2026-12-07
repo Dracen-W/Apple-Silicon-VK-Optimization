@@ -19,6 +19,7 @@ public final class AsvoConfig {
     public static volatile boolean pipelineCache = true;
     public static volatile boolean umaZeroCopy = true;
     public static volatile boolean tbdrMemoryless = true;
+    public static volatile boolean renderPassStitch = true;
     public static volatile boolean fp16Shaders = true;
     public static volatile float renderScale = 0.75f;
     public static volatile float casSharpness = 0.65f;
@@ -50,6 +51,7 @@ public final class AsvoConfig {
         pipelineCache = parseBool(props, "pipeline_cache", true);
         umaZeroCopy = parseBool(props, "uma_zero_copy", true);
         tbdrMemoryless = parseBool(props, "tbdr_memoryless", true);
+        renderPassStitch = parseBoolWithSysProp(props, "render_pass_stitch", "asvo.render_pass_stitch", true);
         fp16Shaders = parseBoolWithSysProp(props, "fp16_shaders", "asvo.fp16_shaders", true);
         renderScale = parseFloat(props, "render_scale", "asvo.render_scale", 0.75f, 0.50f, 1.00f);
         casSharpness = parseFloat(props, "cas_sharpness", "asvo.cas_sharpness", 0.65f, 0.0f, 1.0f);
@@ -115,6 +117,7 @@ public final class AsvoConfig {
             defaults.setProperty("pipeline_cache", Boolean.toString(pipelineCache));
             defaults.setProperty("uma_zero_copy", Boolean.toString(umaZeroCopy));
             defaults.setProperty("tbdr_memoryless", Boolean.toString(tbdrMemoryless));
+            defaults.setProperty("render_pass_stitch", Boolean.toString(renderPassStitch));
             defaults.setProperty("fp16_shaders", Boolean.toString(fp16Shaders));
             defaults.setProperty("render_scale", Float.toString(renderScale));
             defaults.setProperty("cas_sharpness", Float.toString(casSharpness));

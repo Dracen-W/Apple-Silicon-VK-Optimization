@@ -25,6 +25,7 @@ public final class SpirvFp16RewriterTest {
         testPhiAndLocalVarBackwardTaint();
         testZeroAnnotationPreamble();
         testCoalescedSwizzleExtractConstructAndBlockCache();
+        testNativeFp16ConstantsAndIslandProfitability();
         testMalformedInputsFailClosed();
         System.out.println("ALL SPIR-V FP16 TORTURE TESTS PASSED WITH spirv-val & spirv-cross VERIFICATION!");
     }
@@ -169,7 +170,8 @@ public final class SpirvFp16RewriterTest {
                 %lit_mix = OpExtInst %v4f %ext FMix %lit_mul %c_v4_fog %c_v4_one
                 %lit_clamp = OpExtInst %v4f %ext FClamp %lit_mix %c_v4_zero %c_v4_one
                 %lit_fma = OpExtInst %v4f %ext Fma %lit_clamp %c_v4_one %ddx_v
-                %lit_add = OpFAdd %v4f %lit_fma %mat_res
+                %lit_scaled = OpFMul %v4f %lit_fma %c_v4_fog
+                %lit_add = OpFAdd %v4f %lit_scaled %mat_res
                 OpStore %out_color %lit_add
                 OpReturn
                 OpFunctionEnd
@@ -299,7 +301,9 @@ public final class SpirvFp16RewriterTest {
                 %phi_uv = OpPhi %v2f %branch_uv %b1 %uv0 %b2
                 %sampler = OpLoad %s_img %tex
                 %texel = OpImageSampleImplicitLod %v4f %sampler %phi_uv
-                %safe_col = OpFMul %v4f %texel %c_v4
+                %safe_m1 = OpFMul %v4f %texel %c_v4
+                %safe_m2 = OpFAdd %v4f %safe_m1 %c_v4
+                %safe_col = OpFMul %v4f %safe_m2 %c_v4
                 OpStore %out_color %safe_col
                 OpReturn
                 OpFunctionEnd
@@ -445,6 +449,84 @@ public final class SpirvFp16RewriterTest {
         byte[] isoRaw = assemble(isoAsm);
         byte[] isoOut = SpirvFp16Rewriter.rewrite(isoRaw, true);
         assertTrue(isoOut == isoRaw, "Isolated 2-runtime-input op feeding F32 sink should be pruned (no-op rewrite)");
+    }
+
+    private static void testNativeFp16ConstantsAndIslandProfitability() throws Exception {
+        // Unprofitable island: 2 ops with 3 runtime inputs + 1 output (2 <= 4) -> must prune completely.
+        String unprofAsm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %a %b %c %out_v
+                OpExecutionMode %main OriginUpperLeft
+                OpDecorate %a Location 0
+                OpDecorate %b Location 1
+                OpDecorate %c Location 2
+                OpDecorate %out_v Location 0
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %p_in = OpTypePointer Input %f32
+                %p_out = OpTypePointer Output %f32
+                %a = OpVariable %p_in Input
+                %b = OpVariable %p_in Input
+                %c = OpVariable %p_in Input
+                %out_v = OpVariable %p_out Output
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %va = OpLoad %f32 %a
+                %vb = OpLoad %f32 %b
+                %vc = OpLoad %f32 %c
+                %t1 = OpFMul %f32 %va %vb
+                %t2 = OpFAdd %f32 %t1 %vc
+                OpStore %out_v %t2
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] unprofRaw = assemble(unprofAsm);
+        assertTrue(SpirvFp16Rewriter.rewrite(unprofRaw, true) == unprofRaw,
+                "2-op island with 3 runtime inputs + 1 output must be pruned");
+
+        // Profitable island: 4 ops, 1 runtime input + native FP16 scalar/composite constants + 1 output (4 > 2).
+        String profAsm = """
+                OpCapability Shader
+                OpMemoryModel Logical GLSL450
+                OpEntryPoint Fragment %main "main" %in_col %out_col
+                OpExecutionMode %main OriginUpperLeft
+                OpDecorate %in_col Location 0
+                OpDecorate %out_col Location 0
+                %void = OpTypeVoid
+                %fn_t = OpTypeFunction %void
+                %f32 = OpTypeFloat 32
+                %v4f = OpTypeVector %f32 4
+                %p_in = OpTypePointer Input %v4f
+                %p_out = OpTypePointer Output %v4f
+                %in_col = OpVariable %p_in Input
+                %out_col = OpVariable %p_out Output
+                %c_half = OpConstant %f32 0.5
+                %c_one = OpConstant %f32 1.0
+                %c_null = OpConstantNull %v4f
+                %c_v4 = OpConstantComposite %v4f %c_half %c_half %c_one %c_one
+                %main = OpFunction %void None %fn_t
+                %entry = OpLabel
+                %v0 = OpLoad %v4f %in_col
+                %v1 = OpFMul %v4f %v0 %c_v4
+                %v2 = OpVectorTimesScalar %v4f %v1 %c_half
+                %v3 = OpFAdd %v4f %v2 %c_null
+                %v4 = OpFMul %v4f %v3 %c_v4
+                OpStore %out_col %v4
+                OpReturn
+                OpFunctionEnd
+                """;
+        byte[] profRaw = assemble(profAsm);
+        byte[] profOut = SpirvFp16Rewriter.rewrite(profRaw, true);
+        assertTrue(profOut != profRaw, "Profitable 4-op constant island should rewrite");
+        String dis = validateAndDisassemble(profOut, true);
+        assertTrue(dis.contains("OpConstant %half"), "Expected native OpConstant %half:\n" + dis);
+        assertTrue(dis.contains("OpConstantComposite %v4half"), "Expected native OpConstantComposite %v4half:\n" + dis);
+        assertTrue(dis.contains("OpConstantNull %v4half"), "Expected native OpConstantNull %v4half:\n" + dis);
+        // Only 2 FConverts (v0 -> half, v4 -> float); constants use zero FConverts.
+        int fconvCount = dis.split("= OpFConvert ").length - 1;
+        assertTrue(fconvCount == 2, "Expected exactly 2 OpFConvert instructions (got " + fconvCount + "):\n" + dis);
     }
 
     private static void testMalformedInputsFailClosed() {
